@@ -13,6 +13,62 @@
   <!-- Main Workspace Container for Frosted Glass Boxes -->
   <main id="desktop-stage" class="desktop-stage">
     <div id="boxes-container" class="boxes-container"></div>
+
+    <!-- Counter-Clockwise Semicircle Frosted-Glass Lyrics Turntable (NetEase & GSMTC) -->
+    <section id="lyrics-wheel-widget" class="lyrics-wheel-widget interactive-surface" aria-label="磨砂玻璃半圆歌词转盘">
+      <svg class="lw-arc-svg" viewBox="0 0 560 310" fill="none" aria-hidden="true">
+        <defs>
+          <linearGradient id="lwArcGrad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="white" stop-opacity="0"/>
+            <stop offset="22%" stop-color="white" stop-opacity="0.34"/>
+            <stop offset="50%" stop-color="white" stop-opacity="0.72"/>
+            <stop offset="78%" stop-color="white" stop-opacity="0.34"/>
+            <stop offset="100%" stop-color="white" stop-opacity="0"/>
+          </linearGradient>
+        </defs>
+        <!-- Left Semicircle Orbital Track centered at Disc (472, 152), R = 108 -->
+        <path d="M 472 44 A 108 108 0 0 0 472 260" stroke="url(#lwArcGrad)" stroke-width="1.4" stroke-dasharray="4 5"/>
+        <path d="M 472 54 A 98 98 0 0 0 472 250" stroke="url(#lwArcGrad)" stroke-width="0.9" opacity="0.55"/>
+        <!-- Counter-clockwise flow active pointer at 9:00 -->
+        <polygon points="362,152 370,147 370,157" fill="white" fill-opacity="0.78"/>
+      </svg>
+
+      <!-- Left Semicircle Rotating Lyrics Layer -->
+      <div id="lyrics-wheel-orbit" class="lw-orbit"></div>
+
+      <!-- Right Circular Album Disc / Colorless Frosted Glass Turntable Hub -->
+      <div class="lw-disc-dock">
+        <div id="lyrics-disc-wrap" class="lw-disc-wrap mode-colorless">
+          <div class="lw-disc-rotor">
+            <img id="lyrics-disc-img" class="lw-disc-img hidden" alt="" draggable="false" />
+            <div class="lw-disc-glass-grooves"></div>
+            <div class="lw-disc-note-glyph" aria-hidden="true">
+              <svg viewBox="0 0 48 48" fill="none">
+                <path d="M20 33V15.5l16-3.5v17.5" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+                <circle cx="16" cy="33.5" r="4.2" stroke="currentColor" stroke-width="2.3"/>
+                <circle cx="32" cy="30" r="4.2" stroke="currentColor" stroke-width="2.3"/>
+              </svg>
+            </div>
+          </div>
+          <div class="lw-disc-sheen"></div>
+          <div class="lw-disc-spindle"></div>
+        </div>
+
+        <div class="lw-track-meta">
+          <div id="lyrics-song-title" class="lw-song-title">音乐歌词转盘</div>
+          <div id="lyrics-song-artist" class="lw-song-artist">播放网易云音乐自动同步</div>
+        </div>
+
+        <div class="lw-hover-controls">
+          <button id="lyrics-btn-prev" class="lw-ctrl-btn" title="上一首">‹</button>
+          <button id="lyrics-btn-toggle" class="lw-ctrl-btn lw-ctrl-main" title="播放 / 暂停">▶</button>
+          <button id="lyrics-btn-next" class="lw-ctrl-btn" title="下一首">›</button>
+          <button id="lyrics-offset-minus" class="lw-ctrl-nudge" title="歌词提前 0.5 秒">-0.5s</button>
+          <button id="lyrics-offset-plus" class="lw-ctrl-nudge" title="歌词延后 0.5 秒">+0.5s</button>
+        </div>
+      </div>
+    </section>
+
     <section id="audio-wave-widget" class="audio-wave-widget interactive-surface" aria-label="桌面音乐声波">
       <canvas id="audio-wave-canvas"></canvas>
       <div class="wave-hover-controls">
@@ -322,6 +378,41 @@
         </div>
 
         <div class="setting-section">
+          <h4>半圆逆时针歌词转盘（优先适配网易云音乐）</h4>
+          <div class="toggle-list" style="margin-top: 0; margin-bottom: 10px;">
+            <label class="toggle-row">
+              <span>显示磨砂玻璃半圆歌词转盘</span>
+              <input id="chk-lyrics-enabled" type="checkbox" checked />
+            </label>
+          </div>
+          <div class="setting-sublabel">右侧唱片图片显示方式</div>
+          <div class="segmented-row" id="setting-lyrics-cover">
+            <button data-val="album" class="seg-btn">音乐软件歌曲原图</button>
+            <button data-val="colorless" class="seg-btn">无色透明玻璃</button>
+            <button data-val="grayscale" class="seg-btn">歌曲原图去色</button>
+          </div>
+          <div class="lyrics-color-row">
+            <span class="setting-sublabel" style="margin: 0;">磨砂玻璃字体颜色</span>
+            <div class="color-dots" id="setting-lyrics-colors">
+              <button type="button" data-color="#F4F9FF" class="color-dot" title="冰霜白" style="background:#F4F9FF"></button>
+              <button type="button" data-color="#7DD3FC" class="color-dot" title="天空冰蓝" style="background:#7DD3FC"></button>
+              <button type="button" data-color="#6EE7B7" class="color-dot" title="薄荷青" style="background:#6EE7B7"></button>
+              <button type="button" data-color="#FBCFE8" class="color-dot" title="樱花粉" style="background:#FBCFE8"></button>
+              <button type="button" data-color="#FDE68A" class="color-dot" title="香槟金" style="background:#FDE68A"></button>
+              <button type="button" data-color="#D8B4FE" class="color-dot" title="丁香紫" style="background:#D8B4FE"></button>
+              <button type="button" data-color="#1E293B" class="color-dot" title="曜石深灰" style="background:#1E293B"></button>
+            </div>
+            <label class="custom-color-chip" title="自定义任意字体颜色">
+              <span>自选</span>
+              <input id="input-lyrics-color" type="color" value="#F4F9FF" />
+            </label>
+          </div>
+          <div class="setting-inline-actions" style="margin-top: 10px;">
+            <button id="btn-lyrics-reset-pos" class="glass-action-btn">重置歌词转盘位置</button>
+          </div>
+        </div>
+
+        <div class="setting-section">
           <h4>桌面交互与系统安全</h4>
           <div class="toggle-list">
             <label class="toggle-row">
@@ -440,6 +531,7 @@
 
   <script src="./shelves.js"></script>
   <script src="./audioWave.js"></script>
+  <script src="./lyricsWheel.js"></script>
   <script src="./recycleModal.js"></script>
   <script src="./desktop.js"></script>
 </body>

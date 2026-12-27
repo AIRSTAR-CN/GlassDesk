@@ -27,6 +27,8 @@ contextBridge.exposeInMainWorld('glassAPI', {
   runRecycleCleanup: (payload) => ipcRenderer.invoke('recycle:execute-and-animate', payload),
   openSystemRecycleBin: () => ipcRenderer.invoke('shell:open-recycle-bin'),
   emptySystemRecycleBin: () => ipcRenderer.invoke('shell:empty-recycle-bin'),
+  getMediaState: () => ipcRenderer.invoke('media:get-state'),
+  controlMedia: (action) => ipcRenderer.invoke('media:control', action),
   introComplete: () => ipcRenderer.send('desktop:intro-complete'),
   hideHub: () => ipcRenderer.send('desktop:hide'),
   quitApp: () => ipcRenderer.send('app:quit'),
@@ -50,5 +52,10 @@ contextBridge.exposeInMainWorld('glassAPI', {
     const handler = (_, frame) => cb(frame);
     ipcRenderer.on('audio:frame', handler);
     return () => ipcRenderer.removeListener('audio:frame', handler);
+  },
+  onMediaState: (cb) => {
+    const handler = (_, st) => cb(st);
+    ipcRenderer.on('media:state', handler);
+    return () => ipcRenderer.removeListener('media:state', handler);
   },
 });

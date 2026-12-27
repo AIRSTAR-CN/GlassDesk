@@ -34,6 +34,13 @@ const DEFAULT_CONFIG = {
     sensitivity: 1.15,
     position: null,     // null = auto centered above Dock; or { u, v }
   },
+  lyricsWheel: {
+    enabled: true,
+    coverMode: 'album',   // 'album' | 'colorless' | 'grayscale'
+    fontColor: '#F4F9FF', // frosted transparent glass text tint color
+    position: null,       // null = auto centered on desktop; or { u, v }
+    offsetMs: 0,
+  },
 };
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);

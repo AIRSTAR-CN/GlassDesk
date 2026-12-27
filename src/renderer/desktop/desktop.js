@@ -42,6 +42,7 @@
   const wallpaperLayer = document.getElementById('wallpaper-layer');
   const boxesContainer = document.getElementById('boxes-container');
   const audioWaveWidget = document.getElementById('audio-wave-widget');
+  const lyricsWheelWidget = document.getElementById('lyrics-wheel-widget');
   const glassBackdropLayer = document.getElementById('glass-backdrop-layer');
   const glassBackdropImage = document.getElementById('glass-backdrop-image');
   const glassBackdropTint = document.getElementById('glass-backdrop-tint');
@@ -103,6 +104,7 @@
   let pointer = { x: -1, y: -1 };
   let surfaceKey = '';
   let audioWaveCtrl = null;
+  let lyricsWheelCtrl = null;
   let recycleModalCtrl = null;
   let revealBoxesTimer = null;
   let backdropActive = false;
@@ -280,7 +282,7 @@
               : 'rest';
     const rects = [];
     if (mode === 'rest') {
-      const restEls = [...boxesContainer.children, audioWaveWidget, toastEl, contextMenu];
+      const restEls = [...boxesContainer.children, lyricsWheelWidget, audioWaveWidget, toastEl, contextMenu];
       for (const el of restEls) {
         if (!el || el.classList.contains('hidden')) continue;
         const r = el === toastEl || el === contextMenu ? el.getBoundingClientRect() : null;
@@ -331,6 +333,7 @@
     if (verify && !sample) wallpaperLayer.classList.add('preview-background');
     for (const el of boxesContainer.querySelectorAll('.sample')) el.className = 'sample wp-' + cfg.wallpaperMode;
     audioWaveCtrl?.applyConfig(cfg);
+    lyricsWheelCtrl?.applyConfig(cfg);
     syncSettingsUI();
   }
 
@@ -997,6 +1000,21 @@
       waveSens.value = sv;
       document.getElementById('val-wave-sens').textContent = `${sv.toFixed(2)}x`;
     }
+
+    const lwCfg = cfg.lyricsWheel || {};
+    const chkLw = document.getElementById('chk-lyrics-enabled');
+    if (chkLw) chkLw.checked = lwCfg.enabled !== false;
+    document.querySelectorAll('#setting-lyrics-cover .seg-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.val === (lwCfg.coverMode || 'album'));
+    });
+    const curFontColor = String(lwCfg.fontColor || '#F4F9FF').toUpperCase();
+    document.querySelectorAll('#setting-lyrics-colors .color-dot').forEach((dot) => {
+      dot.classList.toggle('active', String(dot.dataset.color || '').toUpperCase() === curFontColor);
+    });
+    const colorPicker = document.getElementById('input-lyrics-color');
+    if (colorPicker && /^#[0-9A-F]{6}$/.test(curFontColor)) {
+      colorPicker.value = curFontColor;
+    }
   }
 
   let suppressClickAfterMenuDismiss = 0;
@@ -1033,6 +1051,7 @@
       finishReveal?.();
       if (state.scan) renderBoxes();
       audioWaveCtrl?.place();
+      lyricsWheelCtrl?.place();
       syncSurface();
     });
     document.addEventListener('error', e => {
@@ -1338,6 +1357,35 @@
       syncSurface();
       showToast('声波已重置到桌面中下方');
     });
+
+    // Lyrics Turntable Settings
+    document.getElementById('chk-lyrics-enabled')?.addEventListener('change', async (e) => {
+      const next = await window.glassAPI.updateConfig({ lyricsWheel: { enabled: e.target.checked } });
+      applyConfig(next);
+      syncSurface();
+    });
+    document.querySelectorAll('#setting-lyrics-cover .seg-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const next = await window.glassAPI.updateConfig({ lyricsWheel: { coverMode: btn.dataset.val } });
+        applyConfig(next);
+      });
+    });
+    document.querySelectorAll('#setting-lyrics-colors .color-dot').forEach((dot) => {
+      dot.addEventListener('click', async () => {
+        const next = await window.glassAPI.updateConfig({ lyricsWheel: { fontColor: dot.dataset.color } });
+        applyConfig(next);
+      });
+    });
+    document.getElementById('input-lyrics-color')?.addEventListener('input', async (e) => {
+      const next = await window.glassAPI.updateConfig({ lyricsWheel: { fontColor: e.target.value } });
+      applyConfig(next);
+    });
+    document.getElementById('btn-lyrics-reset-pos')?.addEventListener('click', async () => {
+      const next = await window.glassAPI.updateConfig({ lyricsWheel: { position: null } });
+      applyConfig(next);
+      syncSurface();
+      showToast('歌词转盘已重置到桌面居中位置');
+    });
     document.getElementById('chk-public-desktop').addEventListener('change', async (e) => {
       await window.glassAPI.updateConfig({ showPublicDesktop: e.target.checked });
     });
@@ -1495,6 +1543,64 @@
     });
     window.__audioWaveDemo = (style) => audioWaveCtrl?.injectDemo(style);
 
+    lyricsWheelCtrl = LyricsWheel.create({
+      container: lyricsWheelWidget,
+      onUpdateConfig: async (patch) => {
+        const next = await api.updateConfig(patch);
+        applyConfig(next);
+        syncSurface();
+      },
+      onControlMedia: (action) => api.controlMedia(action),
+      onDragState: (isDragging) => {
+        dragging = isDragging;
+        syncSurface();
+      },
+      onOpenMenu: (x, y, lwCfg) => {
+        showMenu(x, y, [
+          {
+            label: (lwCfg.coverMode === 'album' ? '✓ ' : '') + '封面：音乐软件歌曲原图',
+            onClick: () => api.updateConfig({ lyricsWheel: { coverMode: 'album' } }),
+          },
+          {
+            label: (lwCfg.coverMode === 'colorless' ? '✓ ' : '') + '封面：无色透明玻璃',
+            onClick: () => api.updateConfig({ lyricsWheel: { coverMode: 'colorless' } }),
+          },
+          {
+            label: (lwCfg.coverMode === 'grayscale' ? '✓ ' : '') + '封面：歌曲原图去色',
+            onClick: () => api.updateConfig({ lyricsWheel: { coverMode: 'grayscale' } }),
+          },
+          { divider: true },
+          {
+            label: '字体色：冰霜白',
+            onClick: () => api.updateConfig({ lyricsWheel: { fontColor: '#F4F9FF' } }),
+          },
+          {
+            label: '字体色：天空冰蓝',
+            onClick: () => api.updateConfig({ lyricsWheel: { fontColor: '#7DD3FC' } }),
+          },
+          {
+            label: '字体色：樱花粉',
+            onClick: () => api.updateConfig({ lyricsWheel: { fontColor: '#FBCFE8' } }),
+          },
+          {
+            label: '字体色：曜石深灰（亮色壁纸推荐）',
+            onClick: () => api.updateConfig({ lyricsWheel: { fontColor: '#1E293B' } }),
+          },
+          { divider: true },
+          {
+            label: '重置转盘位置',
+            onClick: () => api.updateConfig({ lyricsWheel: { position: null } }),
+          },
+          {
+            label: '隐藏歌词转盘（可在设置恢复）',
+            onClick: () => api.updateConfig({ lyricsWheel: { enabled: false } }),
+          },
+          { label: '更多颜色与设置...', onClick: openSettings },
+        ]);
+      },
+    });
+    window.__lyricsWheelDemo = (opts) => lyricsWheelCtrl?.injectDemo(opts);
+
     recycleModalCtrl = RecycleModal.create({
       api,
       prepareAndShowBackdrop,
@@ -1541,6 +1647,12 @@
 
     api.onAudioFrame((frame) => {
       audioWaveCtrl?.pushFrame(frame);
+    });
+    api.onMediaState((st) => {
+      lyricsWheelCtrl?.setMediaState(st);
+    });
+    api.getMediaState?.().then((st) => {
+      if (st) lyricsWheelCtrl?.setMediaState(st);
     });
 
     api.onDesktopUpdated(scan => {

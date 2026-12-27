@@ -20,6 +20,7 @@ const { ConfigStore } = require('./configStore');
 const { IconService } = require('./iconService');
 const { DesktopScanner } = require('./desktopScanner');
 const { AudioService } = require('./audioService');
+const { MediaService } = require('./mediaService');
 const { TaskbarService, readWindowsTaskbarPinnedApps } = require('./taskbarService');
 const { TrashCleanerService } = require('./trashCleanerService');
 const { buildDefaultDockItems, getRunningProcessNames } = require('./dockApps');
@@ -64,6 +65,7 @@ let configStore;
 let iconService;
 let desktopScanner;
 let audioService = null;
+let mediaService = null;
 let taskbarService = null;
 let trashCleanerService = null;
 let desktopWindow = null;
@@ -120,6 +122,17 @@ function registerAssetProtocol() {
           const buf = fs.readFileSync(snapPath);
           return new Response(buf, {
             headers: { 'content-type': 'image/jpeg', 'cache-control': 'no-store' },
+          });
+        }
+        return new Response(null, { status: 404 });
+      }
+
+      if (url.hostname === 'media-cover') {
+        const coverPath = mediaService?.resolveCoverFile(path.basename(url.pathname));
+        if (coverPath && fs.existsSync(coverPath)) {
+          const buf = fs.readFileSync(coverPath);
+          return new Response(buf, {
+            headers: { 'content-type': getMimeType(coverPath), 'cache-control': 'public, max-age=3600' },
           });
         }
         return new Response(null, { status: 404 });
@@ -237,10 +250,12 @@ function createDesktopWindow() {
   desktopWindow.on('show', () => {
     syncIcons();
     syncAudioService();
+    syncMediaService();
     if (mode !== 'dialog') session('lower');
   });
   desktopWindow.on('hide', () => {
     syncAudioService();
+    syncMediaService();
   });
   desktopWindow.on('focus', lowerWhenIdle);
   desktopWindow.on('blur', () => {
@@ -637,6 +652,14 @@ function syncAudioService() {
   else audioService.stop();
 }
 
+function syncMediaService() {
+  if (!mediaService || verifying || isQuitting) return;
+  const cfg = configStore.get();
+  const shouldRun = cfg.lyricsWheel?.enabled !== false && desktopWindow && !desktopWindow.isDestroyed() && desktopWindow.isVisible();
+  if (shouldRun) mediaService.start();
+  else mediaService.stop();
+}
+
 function syncTaskbarService() {
   if (!taskbarService || verifying || isQuitting) return;
   const cfg = configStore.get();
@@ -651,6 +674,7 @@ function broadcastConfig(cfg) {
     desktopWindow.webContents.send('config:updated', cfg);
     syncIcons();
     syncAudioService();
+    syncMediaService();
   }
   if (dockWindow && !dockWindow.isDestroyed()) {
     dockWindow.webContents.send('config:updated', cfg);
@@ -757,6 +781,9 @@ function quitCleanly() {
   } catch {}
   try {
     audioService?.stop();
+  } catch {}
+  try {
+    mediaService?.stop();
   } catch {}
   try {
     taskbarService?.stop();
@@ -1181,6 +1208,15 @@ function registerIpcHandlers() {
   ipcMain.handle('recycle:list-dir', async (_, dirPath) => {
     if (!trashCleanerService) return { ok: false, error: '服务未就绪', entries: [], breadcrumbs: [] };
     return trashCleanerService.listDirectory(dirPath);
+  });
+
+  ipcMain.handle('media:get-state', async () => {
+    return mediaService ? mediaService.getState() : { hasSession: false };
+  });
+
+  ipcMain.handle('media:control', async (_, action) => {
+    mediaService?.control(action);
+    return { ok: true };
   });
 
   ipcMain.handle('recycle:execute-and-animate', async (_, payload) => {
@@ -1647,11 +1683,19 @@ async function runVerificationCaptureIfRequested() {
   await sleep(1800);
 
   if (desktopWindow && !desktopWindow.isDestroyed()) {
-    // 1. Desktop Boxes + Symmetrical Audio Wave (Hybrid, Fluid, Bars previews)
+    // 1. Desktop Boxes + Symmetrical Audio Wave + Lyrics Turntable (Album & Colorless modes)
     await desktopWindow.webContents.executeJavaScript(`window.__audioWaveDemo && window.__audioWaveDemo('hybrid')`);
-    await sleep(120);
+    await desktopWindow.webContents.executeJavaScript(`window.__lyricsWheelDemo && window.__lyricsWheelDemo({ coverMode: 'album', fontColor: '#F4F9FF' })`);
+    await sleep(160);
     const img1 = await desktopWindow.webContents.capturePage();
     fs.writeFileSync(path.join(outDir, '01-desktop-wave-hybrid.png'), img1.toPNG());
+    fs.writeFileSync(path.join(outDir, '13-lyrics-wheel-album.png'), img1.toPNG());
+
+    await desktopWindow.webContents.executeJavaScript(`window.__lyricsWheelDemo && window.__lyricsWheelDemo({ coverMode: 'colorless', fontColor: '#7DD3FC' })`);
+    await sleep(120);
+    const imgLwColorless = await desktopWindow.webContents.capturePage();
+    fs.writeFileSync(path.join(outDir, '14-lyrics-wheel-colorless.png'), imgLwColorless.toPNG());
+    await desktopWindow.webContents.executeJavaScript(`window.__lyricsWheelDemo && window.__lyricsWheelDemo({ coverMode: 'album', fontColor: '#F4F9FF' })`);
 
     await desktopWindow.webContents.executeJavaScript(`window.__audioWaveDemo && window.__audioWaveDemo('fluid')`);
     await sleep(100);
@@ -1860,6 +1904,11 @@ app.whenReady().then(async () => {
       desktopWindow.webContents.send('audio:frame', frame);
     }
   });
+  mediaService = new MediaService(app, PROJECT_ROOT, (st) => {
+    if (desktopWindow && !desktopWindow.isDestroyed()) {
+      desktopWindow.webContents.send('media:state', st);
+    }
+  });
   let dockSyncTimer = null;
   const scheduleDockSync = (delay = 40) => {
     clearTimeout(dockSyncTimer);
@@ -1918,6 +1967,7 @@ app.whenReady().then(async () => {
 app.on('before-quit', () => {
   isQuitting = true;
   try { audioService?.stop(); } catch {}
+  try { mediaService?.stop(); } catch {}
   try { taskbarService?.stop(); } catch {}
   session('exit');
 });
