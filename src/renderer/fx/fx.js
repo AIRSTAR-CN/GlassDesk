@@ -9,6 +9,7 @@
 
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
   const lerp = (a, b, t) => a + (b - a) * t;
+  const easeInCubic = t => t * t * t;
   const easeOutCubic = t => 1 - Math.pow(1 - t, 3);
   const easeInOutCubic = t => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
   const easeInQuart = t => t * t * t * t;
@@ -26,19 +27,40 @@
     return { w, h };
   }
 
-  function loadImg(url) {
+  const iconImgCache = new Map();
+  let prewarmedSnap = null; // { hwnd, promise, img, ts }
+
+  function loadImg(url, { cache = false, timeoutMs = 120 } = {}) {
     if (!url) return Promise.resolve(null);
+    if (cache && iconImgCache.has(url)) {
+      return Promise.resolve(iconImgCache.get(url));
+    }
     return new Promise(resolve => {
+      let settled = false;
+      const done = (val) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (cache && val) {
+          iconImgCache.set(url, val);
+          if (iconImgCache.size > 64) {
+            const oldest = iconImgCache.keys().next().value;
+            iconImgCache.delete(oldest);
+          }
+        }
+        resolve(val);
+      };
+      const timer = setTimeout(() => done(null), timeoutMs);
       const img = new Image();
       img.decoding = 'async';
       img.onload = () => {
         if (typeof img.decode === 'function') {
-          img.decode().then(() => resolve(img)).catch(() => resolve(img));
+          img.decode().then(() => done(img)).catch(() => done(img));
         } else {
-          resolve(img);
+          done(img);
         }
       };
-      img.onerror = () => resolve(null);
+      img.onerror = () => done(null);
       img.src = url;
     });
   }
@@ -112,6 +134,8 @@
 
     if (snapImg) {
       // At orbFactor == 0 (full window), render crisp 100% opaque snapshot matching the live app pixel-for-pixel
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
       ctx.globalAlpha = clamp(alpha * (1 - orbFactor * 0.35), 0, 1);
       ctx.drawImage(snapImg, -hw, -hh, w, h);
     } else {
@@ -123,9 +147,11 @@
     }
 
     // As it condenses into an orb, gently blend the app icon inside the frosted sphere
-    if (iconImg && orbFactor > 0.25) {
-      const iconAlpha = clamp((orbFactor - 0.25) / 0.75, 0, 1) * 0.78;
-      const isz = Math.min(w, h) * 0.66;
+    // (show earlier when no live screenshot is available, e.g. external window '-' minimize!)
+    const iconThreshold = snapImg ? 0.25 : 0.04;
+    if (iconImg && orbFactor > iconThreshold) {
+      const iconAlpha = clamp((orbFactor - iconThreshold) / (1 - iconThreshold), 0, 1) * (snapImg ? 0.78 : 0.92);
+      const isz = Math.min(w, h) * (snapImg ? 0.66 : 0.56);
       ctx.globalAlpha = clamp(alpha * iconAlpha, 0, 1);
       ctx.drawImage(iconImg, -isz / 2, -isz / 2, isz, isz);
     }
@@ -215,18 +241,23 @@
     const t = clamp(elapsed / run.totalMs, 0, 1);
 
     if (run.isMinimize) {
-      if (t >= 0.04) run.emitOnce('hide-real-window');
+      if (!run.external && t >= 0.04) run.emitOnce('hide-real-window');
+      const stage1End = 0.35;
 
-      if (t < 0.36) {
-        const p = easeInOutCubic(t / 0.36);
+      if (t < stage1End) {
+        const p = easeInOutCubic(t / stage1End);
         const curW = lerp(run.rect.width, 54, p);
         const curH = lerp(run.rect.height, 54, p);
-        const curR = lerp(12, Math.min(curW, curH) / 2, Math.pow(p, 0.78));
+        const curR = lerp(12, Math.min(curW, curH) / 2, Math.pow(p, 0.72));
         const cx = lerp(run.winCenter.x, lerp(run.winCenter.x, run.target.x, 0.08), p);
-        const cy = lerp(run.winCenter.y, lerp(run.winCenter.y, run.target.y, 0.06) - 18 * Math.sin(p * Math.PI), p);
-        drawLiquidOrb(cx, cy, curW, curH, curR, p, run.snapImg, run.iconImg, 0, 1, 1);
+        const cy = lerp(run.winCenter.y, lerp(run.winCenter.y, run.target.y, 0.06) - 10 * Math.sin(p * Math.PI) * p, p);
+        // When we have the live 1:1 screenshot (Dock click OR '-' pre-captured on mouse-down),
+        // render at full opaque 1.0 seamlessly; for keyboard-only fallback without snapImg,
+        // gently fade in a sleek frosted silhouette so it never pops harshly!
+        const entryAlpha = run.snapImg ? 1 : easeOutCubic(clamp(t / 0.07, 0, 1)) * 0.88;
+        drawLiquidOrb(cx, cy, curW, curH, curR, run.snapImg ? p : Math.max(0.18, p), run.snapImg, run.iconImg, 0, 1, entryAlpha);
       } else if (t < 0.84) {
-        const p = easeInQuart((t - 0.36) / 0.48);
+        const p = easeInQuart((t - stage1End) / (0.84 - stage1End));
         const p0 = { x: lerp(run.winCenter.x, run.target.x, 0.08), y: lerp(run.winCenter.y, run.target.y, 0.06) };
         const pos = quadBezier(p0, run.ctrlPoint, run.target, p);
         const prevPos = quadBezier(p0, run.ctrlPoint, run.target, Math.max(0, p - 0.03));
@@ -251,8 +282,8 @@
         drawMergeImpact(run.target.x, run.target.y, p, run.target.size || 52);
       }
     } else {
-      if (elapsed < 220) {
-        const p = easeOutQuart(elapsed / 220);
+      if (elapsed < 210) {
+        const p = easeOutQuart(elapsed / 210);
         const endPt = { x: lerp(run.winCenter.x, run.target.x, 0.08), y: lerp(run.winCenter.y, run.target.y, 0.06) };
         const pos = quadBezier(run.target, run.ctrlPoint, endPt, p);
         const prevPos = quadBezier(run.target, run.ctrlPoint, endPt, Math.max(0, p - 0.03));
@@ -261,13 +292,13 @@
         const stretch = clamp(1 + speed * 0.011, 1, 1.38);
         const size = lerp(22, 58, p);
 
-        if (elapsed < 110) drawMergeImpact(run.target.x, run.target.y, elapsed / 110, run.target.size || 52);
+        if (elapsed < 105) drawMergeImpact(run.target.x, run.target.y, elapsed / 105, run.target.size || 52);
         run.trail.push(pos);
         if (run.trail.length > 14) run.trail.shift();
         drawCometTrail(run.trail);
-        drawLiquidOrb(pos.x, pos.y, size, size, size / 2, 1, run.snapImg, run.iconImg, angle, stretch, clamp((elapsed / 220) * 5, 0.25, 1));
+        drawLiquidOrb(pos.x, pos.y, size, size, size / 2, 1, run.snapImg, run.iconImg, angle, stretch, clamp((elapsed / 210) * 5, 0.25, 1));
       } else {
-        const bloomP = clamp(easeOutCubic((elapsed - 220) / 190), 0, 1);
+        const bloomP = clamp(easeOutCubic((elapsed - 210) / 185), 0, 1);
         const curW = lerp(58, run.rect.width, bloomP);
         const curH = lerp(58, run.rect.height, bloomP);
         const curR = lerp(29, 8, bloomP);
@@ -281,8 +312,10 @@
           drawCometTrail(run.trail);
         }
 
-        if (elapsed >= 415) run.emitOnce('show-real-window');
-        const fadeOut = elapsed > 585 ? clamp(1 - (elapsed - 585) / 65, 0, 1) : 1;
+        // At 375ms bloomP is ~0.998 (edge-aligned within ~1px), so trigger SW_RESTORE immediately
+        // underneath and hand off cleanly over 435..500ms (zero 170ms static snapshot linger!).
+        if (elapsed >= 375) run.emitOnce('show-real-window');
+        const fadeOut = elapsed > 435 ? clamp(1 - (elapsed - 435) / 65, 0, 1) : 1;
         drawLiquidOrb(cx, cy, curW, curH, curR, 1 - bloomP, run.snapImg, run.iconImg, 0, 1, fadeOut);
       }
     }
@@ -303,24 +336,59 @@
 
     for (const id of finished) {
       activeWindowRuns.delete(id);
-      window.fxAPI.notifyDone(id);
     }
 
     if (activeWindowRuns.size > 0) {
+      for (const id of finished) window.fxAPI.notifyDone(id);
       windowRafId = requestAnimationFrame(tickWindowRuns);
     } else if (!vacuumRafId) {
+      // Clear canvas and commit ONE guaranteed empty transparent frame before hiding fxWindow,
+      // eliminating any stale-surface flash on the next showInactive()!
       ctx.clearRect(0, 0, vw, vh);
+      if (finished.length > 0) {
+        requestAnimationFrame(() => {
+          if (activeWindowRuns.size === 0 && !vacuumRafId) ctx.clearRect(0, 0, vw, vh);
+          for (const id of finished) window.fxAPI.notifyDone(id);
+        });
+      }
+    } else {
+      for (const id of finished) window.fxAPI.notifyDone(id);
     }
   }
 
   async function playAnimation(payload) {
     const runId = payload.runId;
     const { w: vw, h: vh } = syncCanvas();
+    if (activeWindowRuns.size === 0 && !vacuumRafId) {
+      ctx.clearRect(0, 0, vw, vh);
+    }
 
-    const [snapImg, iconImg] = await Promise.all([
-      loadImg(payload.snapshotUrl),
-      loadImg(payload.iconUrl),
-    ]);
+    // Synchronous zero-latency fast path using pre-decoded WM_LBUTTONDOWN screenshot + cached icon!
+    let snapImg = null;
+    let iconImg = null;
+    const matchedPrewarm = payload.prewarmedHwnd && prewarmedSnap &&
+      prewarmedSnap.hwnd === payload.prewarmedHwnd &&
+      Date.now() - prewarmedSnap.ts < 5000
+      ? prewarmedSnap
+      : null;
+    if (matchedPrewarm) prewarmedSnap = null;
+
+    const hasSnap = Boolean(payload.snapshotUrl) || Boolean(matchedPrewarm);
+    const hasIcon = Boolean(payload.iconUrl);
+    const cachedIcon = hasIcon ? iconImgCache.get(payload.iconUrl) : null;
+
+    if ((!hasSnap || matchedPrewarm?.img) && (!hasIcon || cachedIcon)) {
+      snapImg = matchedPrewarm?.img || null;
+      iconImg = cachedIcon || null;
+    } else {
+      const snapPromise = matchedPrewarm
+        ? (matchedPrewarm.img ? Promise.resolve(matchedPrewarm.img) : matchedPrewarm.promise)
+        : (payload.snapshotUrl ? loadImg(payload.snapshotUrl, { cache: false, timeoutMs: 140 }) : Promise.resolve(null));
+      [snapImg, iconImg] = await Promise.all([
+        snapPromise,
+        hasIcon ? loadImg(payload.iconUrl, { cache: true, timeoutMs: 120 }) : Promise.resolve(null),
+      ]);
+    }
     if (cancelledRunIds.delete(runId) || vacuumRafId) return;
 
     const rect = payload.rect || {
@@ -331,7 +399,8 @@
     };
     const target = payload.target || { x: vw / 2, y: vh - 46, size: 52 };
     const isMinimize = payload.direction === 'minimize';
-    const totalMs = isMinimize ? 550 : 650;
+    const external = Boolean(payload.external);
+    const totalMs = isMinimize ? 540 : 500;
 
     const winCenter = { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
     const ctrlPoint = {
@@ -354,6 +423,7 @@
     activeWindowRuns.set(runId, {
       runId,
       isMinimize,
+      external,
       totalMs,
       rect,
       target,
@@ -386,7 +456,6 @@
     const c3 = c1 + 1;
     return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
   };
-  const easeInCubic = t => t * t * t;
   const easeInBack = t => {
     const c1 = 1.25;
     const c3 = c1 + 1;
@@ -1213,6 +1282,20 @@
       });
     });
   }
+
+  window.fxAPI.onPrewarmSnap?.(({ hwnd, snapDataUrl } = {}) => {
+    if (!hwnd || !snapDataUrl) return;
+    const entry = {
+      hwnd,
+      img: null,
+      ts: Date.now(),
+      promise: loadImg(snapDataUrl, { cache: false, timeoutMs: 160 }),
+    };
+    entry.promise.then((img) => {
+      if (prewarmedSnap === entry) entry.img = img;
+    });
+    prewarmedSnap = entry;
+  });
 
   window.fxAPI.onWarmup?.(runGpuWarmup);
   window.fxAPI.onCancel?.(({ runIds = [] } = {}) => {

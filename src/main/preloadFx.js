@@ -6,6 +6,11 @@ contextBridge.exposeInMainWorld('fxAPI', {
     ipcRenderer.on('fx:play', handler);
     return () => ipcRenderer.removeListener('fx:play', handler);
   },
+  onPrewarmSnap: (cb) => {
+    const handler = (_, payload) => cb(payload);
+    ipcRenderer.on('fx:prewarm-snap', handler);
+    return () => ipcRenderer.removeListener('fx:prewarm-snap', handler);
+  },
   onWarmup: (cb) => {
     const handler = () => cb();
     ipcRenderer.on('fx:warmup', handler);

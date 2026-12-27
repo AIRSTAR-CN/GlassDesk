@@ -26,6 +26,100 @@ internal static class MediaSessionHelper
     private static GlobalSystemMediaTransportControlsSession activeSession = null;
     private static readonly object sessionLock = new object();
 
+    private const uint WM_APPCOMMAND = 0x0319;
+    private const uint SMTO_ABORTIFHUNG = 0x0002;
+    private const int APPCOMMAND_MEDIA_NEXTTRACK = 11;
+    private const int APPCOMMAND_MEDIA_PREVIOUSTRACK = 12;
+    private const int APPCOMMAND_MEDIA_PLAY_PAUSE = 14;
+    private const ushort VK_MEDIA_NEXT_TRACK = 0xB0;
+    private const ushort VK_MEDIA_PREV_TRACK = 0xB1;
+    private const ushort VK_MEDIA_PLAY_PAUSE = 0xB3;
+    private const uint INPUT_KEYBOARD = 1;
+    private const uint KEYEVENTF_EXTENDEDKEY = 0x0001;
+    private const uint KEYEVENTF_KEYUP = 0x0002;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct KEYBDINPUT
+    {
+        public ushort wVk;
+        public ushort wScan;
+        public uint dwFlags;
+        public uint time;
+        public IntPtr dwExtraInfo;
+    }
+
+    [StructLayout(LayoutKind.Explicit)]
+    private struct INPUTUNION
+    {
+        [FieldOffset(0)] public KEYBDINPUT ki;
+        // Pad union to match MOUSEINPUT/HARDWAREINPUT size on 64-bit Windows
+        [FieldOffset(0)] public long pad0;
+        [FieldOffset(8)] public long pad1;
+        [FieldOffset(16)] public long pad2;
+        [FieldOffset(24)] public long pad3;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct INPUT
+    {
+        public uint type;
+        public INPUTUNION u;
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+
+    [DllImport("user32.dll", CharSet = CharSet.Auto)]
+    private static extern IntPtr SendMessageTimeout(
+        IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam,
+        uint fuFlags, uint uTimeout, out IntPtr lpdwResult);
+
+    private static void SendHardwareMediaKey(ushort vk)
+    {
+        try
+        {
+            var inputs = new INPUT[2];
+            inputs[0].type = INPUT_KEYBOARD;
+            inputs[0].u.ki.wVk = vk;
+            inputs[0].u.ki.dwFlags = KEYEVENTF_EXTENDEDKEY;
+            inputs[1].type = INPUT_KEYBOARD;
+            inputs[1].u.ki.wVk = vk;
+            inputs[1].u.ki.dwFlags = KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP;
+            SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT)));
+        }
+        catch { }
+    }
+
+    private static bool TrySendAppCommandToNetEase(int appCmd)
+    {
+        try
+        {
+            var procs = Process.GetProcessesByName("cloudmusic");
+            try
+            {
+                foreach (var p in procs)
+                {
+                    IntPtr h = IntPtr.Zero;
+                    try { h = p.MainWindowHandle; } catch { }
+                    if (h == IntPtr.Zero) continue;
+                    IntPtr res;
+                    IntPtr ret = SendMessageTimeout(
+                        h,
+                        WM_APPCOMMAND,
+                        h,
+                        new IntPtr(appCmd << 16),
+                        SMTO_ABORTIFHUNG,
+                        400,
+                        out res);
+                    if (ret != IntPtr.Zero && res != IntPtr.Zero) return true;
+                }
+            }
+            finally { foreach (var p in procs) p.Dispose(); }
+        }
+        catch { }
+        return false;
+    }
+
     private sealed class MediaPayload
     {
         public bool hasSession;
@@ -625,14 +719,36 @@ internal static class MediaSessionHelper
     {
         GlobalSystemMediaTransportControlsSession s;
         lock (sessionLock) { s = activeSession; }
-        if (s == null) return;
-        try
+
+        // Tier 1: Official Windows GSMTC transport command when session is available
+        bool handled = false;
+        if (s != null)
         {
-            if (cmd == "toggle") AwaitOp(s.TryTogglePlayPauseAsync(), 600);
-            else if (cmd == "next") AwaitOp(s.TrySkipNextAsync(), 600);
-            else if (cmd == "prev") AwaitOp(s.TrySkipPreviousAsync(), 600);
+            try
+            {
+                if (cmd == "toggle") handled = AwaitOp(s.TryTogglePlayPauseAsync(), 600);
+                else if (cmd == "next") handled = AwaitOp(s.TrySkipNextAsync(), 600);
+                else if (cmd == "prev") handled = AwaitOp(s.TrySkipPreviousAsync(), 600);
+            }
+            catch { handled = false; }
         }
-        catch { }
+        if (handled) return;
+
+        // Tier 2: Direct WM_APPCOMMAND to NetEase Cloud Music main window (handles clients with SMTC disabled)
+        int appCmd = cmd == "next"
+            ? APPCOMMAND_MEDIA_NEXTTRACK
+            : cmd == "prev"
+                ? APPCOMMAND_MEDIA_PREVIOUSTRACK
+                : APPCOMMAND_MEDIA_PLAY_PAUSE;
+        if (TrySendAppCommandToNetEase(appCmd)) return;
+
+        // Tier 3: Standard Windows hardware multimedia key via SendInput (works even when player is in tray)
+        ushort vk = cmd == "next"
+            ? VK_MEDIA_NEXT_TRACK
+            : cmd == "prev"
+                ? VK_MEDIA_PREV_TRACK
+                : VK_MEDIA_PLAY_PAUSE;
+        SendHardwareMediaKey(vk);
     }
 
     [MTAThread]
@@ -685,6 +801,11 @@ internal static class MediaSessionHelper
                     {
                         RunControlCommand(cmd);
                         wake.Set();
+                        ThreadPool.QueueUserWorkItem(_ =>
+                        {
+                            Thread.Sleep(220);
+                            try { wake.Set(); } catch { }
+                        });
                     }
                     else if (cmd == "refresh")
                     {

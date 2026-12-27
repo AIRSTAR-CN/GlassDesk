@@ -22,8 +22,6 @@ const LyricsWheel = (() => {
     const prevBtn = container.querySelector('#lyrics-btn-prev');
     const toggleBtn = container.querySelector('#lyrics-btn-toggle');
     const nextBtn = container.querySelector('#lyrics-btn-next');
-    const offsetMinusBtn = container.querySelector('#lyrics-offset-minus');
-    const offsetPlusBtn = container.querySelector('#lyrics-offset-plus');
 
     let cfg = {
       enabled: true,
@@ -142,7 +140,9 @@ const LyricsWheel = (() => {
 
       if (toggleBtn) {
         const playing = media.hasSession && media.status === 'Playing';
-        toggleBtn.textContent = playing ? '❚❚' : '▶';
+        toggleBtn.innerHTML = playing
+          ? '<svg viewBox="0 0 20 20" fill="currentColor"><rect x="5.3" y="4.2" width="3.3" height="11.6" rx="1.1"/><rect x="11.4" y="4.2" width="3.3" height="11.6" rx="1.1"/></svg>'
+          : '<svg viewBox="0 0 20 20" fill="currentColor"><path d="M6.4 4.5a1 1 0 0 1 1.52-.85l8.1 5.5a1 1 0 0 1 0 1.66l-8.1 5.5A1 1 0 0 1 6.4 15.5v-11Z"/></svg>';
         toggleBtn.title = playing ? '暂停' : '播放';
       }
 
@@ -445,18 +445,6 @@ const LyricsWheel = (() => {
     prevBtn?.addEventListener('click', (e) => { e.stopPropagation(); onControlMedia?.('prev'); });
     toggleBtn?.addEventListener('click', (e) => { e.stopPropagation(); onControlMedia?.('toggle'); });
     nextBtn?.addEventListener('click', (e) => { e.stopPropagation(); onControlMedia?.('next'); });
-    offsetMinusBtn?.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const nextOffset = clamp((cfg.offsetMs || 0) - 500, -10000, 10000);
-      cfg.offsetMs = nextOffset;
-      onUpdateConfig?.({ lyricsWheel: { offsetMs: nextOffset } });
-    });
-    offsetPlusBtn?.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const nextOffset = clamp((cfg.offsetMs || 0) + 500, -10000, 10000);
-      cfg.offsetMs = nextOffset;
-      onUpdateConfig?.({ lyricsWheel: { offsetMs: nextOffset } });
-    });
 
     container.addEventListener('contextmenu', (e) => {
       e.preventDefault();

@@ -514,8 +514,26 @@
     ];
     extension = 0;
     wrapper.classList.add('ready');
+    reportAllRestingRects();
     track(mouse);
     animate();
+  }
+
+  function reportAllRestingRects() {
+    if (!api.reportAllItemRects || !nodes.length) return;
+    const sz = Math.round(base || 52);
+    const restingY = Math.round(innerHeight - 23 - sz / 2);
+    const map = {};
+    for (const node of nodes) {
+      if (!node.item?.id) continue;
+      map[node.item.id] = {
+        clientX: Math.round(innerWidth / 2 + (node.center || 0)),
+        clientY: restingY,
+        iconSize: sz,
+        iconUrl: node.item.iconUrl || null,
+      };
+    }
+    api.reportAllItemRects(map);
   }
 
   function showLabel(node) {
@@ -832,6 +850,7 @@
         if (fresh) node.item = fresh;
       }
       syncRunning();
+      reportAllRestingRects();
       if (labelNode) {
         tooltip.textContent = formatTooltip(labelNode.item);
         halfLabel = tooltip.offsetWidth / 2;
@@ -861,6 +880,27 @@
     } else {
       api.reportTrashRect(null);
     }
+  });
+  api.onRequestItemRect?.(({ reqId, itemId } = {}) => {
+    const node = nodes.find(n => n.item.id === itemId);
+    if (!node) {
+      api.reportItemRect(reqId, null);
+      return;
+    }
+    if (!wrapper.classList.contains('is-max-hidden')) {
+      wrapper.classList.remove('is-autohidden');
+    }
+    const sz = Math.round(base || 52);
+    // Compute exact resting Dock icon center so even if Dock is mid-slide emerging from
+    // a maximized window, the minimized orb still lands pixel-accurately on the icon!
+    const restingX = Math.round(innerWidth / 2 + (node.center || 0) + (node.shift || 0));
+    const restingY = Math.round(innerHeight - 23 - sz / 2);
+    api.reportItemRect(reqId, {
+      clientX: restingX,
+      clientY: restingY,
+      iconSize: sz,
+      iconUrl: node.item.iconUrl || null,
+    });
   });
   api.onVacuumState(st => {
     vacuumActive = Boolean(st && st.active);

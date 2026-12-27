@@ -213,7 +213,7 @@ function httpsDownloadToFile(urlStr, outPath, timeoutMs = 4500) {
 class MediaService {
   constructor(app, projectRoot, onState) {
     this.app = app;
-    this.exePath = path.join(projectRoot, 'native', 'MediaSession.exe');
+    this.exePath = path.join(projectRoot, 'native', 'MediaSessionV2.exe');
     this.coverDir = path.join(app.getPath('userData'), 'media-covers');
     this.lyricsDir = path.join(app.getPath('userData'), 'lyrics-cache');
     fs.mkdirSync(this.coverDir, { recursive: true });

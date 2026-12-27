@@ -73,8 +73,13 @@ let dockWindow = null;
 let fxWindow = null;
 let tray = null;
 const windowSnapCache = new Map();
+const preSnapCache = new Map();
 const pendingFxRuns = new Map();
 let pendingTrashRectResolver = null;
+const pendingItemRectResolvers = new Map();
+let lastResolvedDockData = null;
+let cachedDockItemRects = Object.create(null);
+let itemRectSeq = 0;
 let fxRunSeq = 0;
 let systemWallpaperPath = '';
 let cachedScanResult = null;
@@ -599,7 +604,7 @@ async function resolveDockItemsWithIcons() {
   const hideOnMaximized = cfg.dock?.hideOnMaximized !== false;
   const maximizedHidden = Boolean(hideOnMaximized && taskbarService?.hasMaximizedForegroundWindow());
 
-  return {
+  const resolved = {
     items: enrichedPinned,
     openItems: enrichedOpen,
     recycleBinIconUrl,
@@ -619,6 +624,8 @@ async function resolveDockItemsWithIcons() {
     },
     config: configStore.get(),
   };
+  lastResolvedDockData = resolved;
+  return resolved;
 }
 
 async function broadcastDesktopRefresh() {
@@ -949,23 +956,30 @@ function registerIpcHandlers() {
     return { ok: true };
   });
 
+  const inFlightToggleHwnds = new Set();
+  const recentMinimizeFxAt = new Map();
+
   ipcMain.handle('dock:toggle-window-fx', async (_, payload) => {
     const { itemId, hwnd, clientX, clientY, iconSize, iconUrl, forceRestore } = payload || {};
     if (!hwnd || !taskbarService) return { ok: false };
 
-    // Ignore duplicate rapid clicks on the exact same window while its animation is already in flight
+    // Ignore duplicate rapid clicks on the exact same window while capture or animation is in flight
+    if (inFlightToggleHwnds.has(hwnd)) {
+      return { ok: true, action: 'in-flight' };
+    }
     for (const run of pendingFxRuns.values()) {
       if (run.mode !== 'vacuum' && run.hwnd === hwnd) {
         return { ok: true, action: 'in-flight' };
       }
     }
 
-    const snapDir = path.join(app.getPath('userData'), 'win-snaps');
-    if (!fs.existsSync(snapDir)) fs.mkdirSync(snapDir, { recursive: true });
-    const snapFileName = `win_${hwnd}.jpg`;
-    const snapFilePath = path.join(snapDir, snapFileName);
-
-    const info = await taskbarService.inspectAndCaptureWindow(hwnd, forceRestore ? '' : snapFilePath);
+    inFlightToggleHwnds.add(hwnd);
+    let info;
+    try {
+      info = await taskbarService.inspectAndCaptureWindow(hwnd, forceRestore ? '' : 'mem');
+    } finally {
+      inFlightToggleHwnds.delete(hwnd);
+    }
     if (!info || !info.ok) {
       flushPendingWindowFx();
       taskbarService.activate(hwnd);
@@ -1008,6 +1022,7 @@ function registerIpcHandlers() {
 
     // Case 1: Window is minimized (or explicit restore from Window Picker) -> Reverse Orb-Restore Fusion!
     if (info.isMinimized || forceRestore) {
+      recentMinimizeFxAt.delete(hwnd);
       const rect = cached?.rect || liveRect;
       const inPrimary = rect && rect.x + rect.width > 0 && rect.x < primary.width && rect.y + rect.height > 0 && rect.y < primary.height;
       if (!fxReady || !inPrimary) {
@@ -1050,10 +1065,11 @@ function registerIpcHandlers() {
     }
 
     // Active/visible window -> Minimize into glowing orb -> fly to Dock icon -> Apple liquid merge!
-    const snapUrl = info.captured ? `glass-asset://win-snap/${snapFileName}?v=${Date.now()}` : null;
+    recentMinimizeFxAt.set(hwnd, Date.now());
+    const snapUrl = info.captured && info.snapDataUrl ? info.snapDataUrl : null;
     if (liveRect) {
       windowSnapCache.set(hwnd, { rect: liveRect, snapUrl });
-      if (windowSnapCache.size > 40) {
+      if (windowSnapCache.size > 16) {
         const firstKey = windowSnapCache.keys().next().value;
         windowSnapCache.delete(firstKey);
       }
@@ -1165,6 +1181,169 @@ function registerIpcHandlers() {
       fn(rect);
     }
   });
+
+  ipcMain.on('dock:item-rects', (_, rects) => {
+    if (rects && typeof rects === 'object') {
+      cachedDockItemRects = rects;
+    }
+  });
+
+  ipcMain.on('dock:item-rect-reply', (_, { reqId, rect } = {}) => {
+    const fn = pendingItemRectResolvers.get(reqId);
+    if (fn) {
+      pendingItemRectResolvers.delete(reqId);
+      fn(rect || null);
+    }
+  });
+
+  const queryDockItemTarget = (itemId) => {
+    return new Promise((resolve) => {
+      const primary = screen.getPrimaryDisplay().bounds;
+      const dockBounds = dockWindow && !dockWindow.isDestroyed() ? dockWindow.getBounds() : getDockBounds();
+      const fallback = {
+        x: Math.round(dockBounds.x - primary.x + dockBounds.width / 2),
+        y: Math.round(dockBounds.y - primary.y + dockBounds.height - 46),
+        size: Math.round(configStore.get().dock?.iconSize || 52),
+        iconUrl: null,
+      };
+      if (!itemId || !dockWindow || dockWindow.isDestroyed() || !dockWindow.isVisible()) {
+        return resolve(fallback);
+      }
+      const reqId = ++itemRectSeq;
+      const timer = setTimeout(() => {
+        if (pendingItemRectResolvers.delete(reqId)) resolve(fallback);
+      }, 150);
+      pendingItemRectResolvers.set(reqId, (r) => {
+        clearTimeout(timer);
+        if (r && Number.isFinite(r.clientX) && Number.isFinite(r.clientY)) {
+          resolve({
+            x: Math.round(dockBounds.x - primary.x + r.clientX),
+            y: Math.round(dockBounds.y - primary.y + r.clientY),
+            size: Math.round(r.iconSize || fallback.size),
+            iconUrl: r.iconUrl || null,
+          });
+        } else {
+          resolve(fallback);
+        }
+      });
+      dockWindow.webContents.send('dock:request-item-rect', { reqId, itemId });
+    });
+  };
+
+  async function playExternalMinimizeFx(evt) {
+    if (!evt || !evt.hwnd || verifying || isQuitting) return;
+    if (!fxWindow || fxWindow.isDestroyed() || !dockWindow || dockWindow.isDestroyed()) return;
+    if (!configStore.get().dock?.visible) return;
+
+    const hwnd = evt.hwnd;
+    // Defense-in-depth cooldown: never replay a duplicate retract animation right after minimizing
+    const lastMinAt = recentMinimizeFxAt.get(hwnd) || 0;
+    if (Date.now() - lastMinAt < 2200) return;
+    if (inFlightToggleHwnds.has(hwnd)) return;
+
+    let activeWinFxCount = 0;
+    for (const run of pendingFxRuns.values()) {
+      if (run.mode === 'vacuum') return;
+      if (run.hwnd === hwnd) return;
+      activeWinFxCount++;
+    }
+    // Cap concurrent animations on bulk Win+D minimize to stay buttery 60 FPS
+    if (activeWinFxCount >= 4) return;
+    recentMinimizeFxAt.set(hwnd, Date.now());
+    if (recentMinimizeFxAt.size > 48) {
+      const oldest = recentMinimizeFxAt.keys().next().value;
+      recentMinimizeFxAt.delete(oldest);
+    }
+
+    const display = screen.getPrimaryDisplay();
+    const primary = display.bounds;
+    let liveRect = null;
+    try {
+      const d = screen.screenToDipRect(fxWindow || dockWindow, {
+        x: evt.x, y: evt.y, width: evt.width, height: evt.height,
+      });
+      liveRect = {
+        x: Math.round(d.x - primary.x),
+        y: Math.round(d.y - primary.y),
+        width: Math.round(d.width),
+        height: Math.round(d.height),
+      };
+    } catch {
+      const sf = display.scaleFactor || 1;
+      liveRect = {
+        x: Math.round(evt.x / sf - primary.x),
+        y: Math.round(evt.y / sf - primary.y),
+        width: Math.round(evt.width / sf),
+        height: Math.round(evt.height / sf),
+      };
+    }
+
+    const inPrimary = liveRect && liveRect.width > 40 && liveRect.height > 40 &&
+      liveRect.x + liveRect.width > 0 && liveRect.x < primary.width &&
+      liveRect.y + liveRect.height > 0 && liveRect.y < primary.height;
+    if (!inPrimary) return;
+
+    const prevCached = windowSnapCache.get(hwnd);
+    const preSnap = preSnapCache.get(hwnd);
+    const freshSnapUrl = preSnap && Date.now() - preSnap.ts < 5000 ? preSnap.snapDataUrl : null;
+    if (freshSnapUrl) preSnapCache.delete(hwnd);
+    windowSnapCache.set(hwnd, { rect: liveRect, snapUrl: freshSnapUrl || prevCached?.snapUrl || null });
+    if (windowSnapCache.size > 16) {
+      const firstKey = windowSnapCache.keys().next().value;
+      windowSnapCache.delete(firstKey);
+    }
+
+    // Synchronous 0ms Dock item + target lookup (avoids 50-90ms post-hide gap that caused flashing!)
+    let matchedItem = null;
+    const dockData = lastResolvedDockData;
+    if (dockData) {
+      const allDock = [...(dockData.items || []), ...(dockData.openItems || [])];
+      matchedItem = allDock.find((it) => it.activeHwnd === hwnd || (Array.isArray(it.hwnds) && it.hwnds.includes(hwnd)));
+      if (!matchedItem && dockData.recycleBin && (dockData.recycleBin.activeHwnd === hwnd || dockData.recycleBin.hwnds?.includes(hwnd))) {
+        matchedItem = { id: 'util-trash', iconUrl: dockData.recycleBin.iconUrl || null };
+      }
+    }
+
+    const itemId = matchedItem?.id || null;
+    const cachedRect = itemId ? cachedDockItemRects[itemId] : null;
+    let target = null;
+    if (cachedRect && Number.isFinite(cachedRect.clientX) && Number.isFinite(cachedRect.clientY)) {
+      const dockBounds = dockWindow && !dockWindow.isDestroyed() ? dockWindow.getBounds() : getDockBounds();
+      target = {
+        x: Math.round(dockBounds.x - primary.x + cachedRect.clientX),
+        y: Math.round(dockBounds.y - primary.y + cachedRect.clientY),
+        size: Math.round(cachedRect.iconSize || configStore.get().dock?.iconSize || 52),
+        iconUrl: cachedRect.iconUrl || null,
+      };
+    } else {
+      target = await queryDockItemTarget(itemId);
+    }
+    const iconUrl = matchedItem?.iconUrl || target.iconUrl || null;
+
+    const runId = ++fxRunSeq;
+    const safetyTimer = setTimeout(() => {
+      if (pendingFxRuns.delete(runId) && pendingFxRuns.size === 0 && fxWindow && !fxWindow.isDestroyed()) {
+        fxWindow.hide();
+      }
+    }, 950);
+
+    // actionDone=true because the OS window is already minimizing; use the live pre-captured 1:1
+    // screenshot (captured on WM_LBUTTONDOWN & pre-decoded in fxWindow) so clicking '-' shrinks the
+    // real app window smoothly into an orb & flies into the Dock — identical to clicking the Dock icon!
+    pendingFxRuns.set(runId, { hwnd, itemId, direction: 'minimize', external: true, actionDone: true, safetyTimer });
+    showFxOverlay(primary);
+    fxWindow.webContents.send('fx:play', {
+      runId,
+      direction: 'minimize',
+      external: true,
+      prewarmedHwnd: freshSnapUrl ? hwnd : null,
+      rect: liveRect,
+      target: { x: target.x, y: target.y, size: target.size },
+      snapshotUrl: freshSnapUrl,
+      iconUrl,
+    });
+  }
+  global.__playExternalMinimizeFx = playExternalMinimizeFx;
 
   const queryDockTrashTarget = () => {
     return new Promise((resolve) => {
@@ -1936,6 +2115,26 @@ app.whenReady().then(async () => {
         } else if (count === 0 && prev > 0) {
           dockWindow.webContents.send('dock:icon-fx', { itemId: 'util-trash', type: 'trash-clean' });
         }
+      }
+    },
+    (evt) => {
+      global.__playExternalMinimizeFx?.(evt);
+    },
+    (snapEvt) => {
+      if (!snapEvt || !snapEvt.hwnd || !snapEvt.snapDataUrl || isQuitting) return;
+      preSnapCache.set(snapEvt.hwnd, {
+        snapDataUrl: snapEvt.snapDataUrl,
+        ts: Date.now(),
+      });
+      if (preSnapCache.size > 4) {
+        const oldest = preSnapCache.keys().next().value;
+        preSnapCache.delete(oldest);
+      }
+      if (fxWindow && !fxWindow.isDestroyed()) {
+        fxWindow.webContents.send('fx:prewarm-snap', {
+          hwnd: snapEvt.hwnd,
+          snapDataUrl: snapEvt.snapDataUrl,
+        });
       }
     }
   );

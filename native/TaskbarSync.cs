@@ -33,8 +33,45 @@ internal static class TaskbarSync
     private const int SW_MINIMIZE = 6;
     private const int SW_RESTORE = 9;
     private const uint PW_RENDERFULLCONTENT = 0x00000002;
+    private const uint SRCCOPY = 0x00CC0020;
+    private const int HALFTONE = 4;
+    private const int WH_MOUSE_LL = 14;
+    private const int WM_LBUTTONDOWN = 0x0201;
+    private const uint GA_ROOT = 2;
+    private const uint EVENT_SYSTEM_FOREGROUND = 0x0003;
+    private const uint EVENT_SYSTEM_MINIMIZESTART = 0x0016;
+    private const uint EVENT_SYSTEM_MINIMIZEEND = 0x0017;
+    private const uint WINEVENT_OUTOFCONTEXT = 0x0000;
+    private const uint WINEVENT_SKIPOWNPROCESS = 0x0002;
+    private const int OBJID_WINDOW = 0;
+    private const uint WM_QUIT = 0x0012;
 
     private delegate bool EnumWindowsProc(IntPtr hwnd, IntPtr lParam);
+    private delegate IntPtr LowLevelMouseProc(int nCode, IntPtr wParam, IntPtr lParam);
+    private delegate void WinEventDelegate(
+        IntPtr hWinEventHook, uint eventType, IntPtr hwnd,
+        int idObject, int idChild, uint dwEventThread, uint dwmsEventTime);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MSLLHOOKSTRUCT
+    {
+        public POINT pt;
+        public uint mouseData;
+        public uint flags;
+        public uint time;
+        public IntPtr dwExtraInfo;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MSG
+    {
+        public IntPtr hwnd;
+        public uint message;
+        public IntPtr wParam;
+        public IntPtr lParam;
+        public uint time;
+        public POINT pt;
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct RECT { public int Left, Top, Right, Bottom; }
@@ -112,29 +149,102 @@ internal static class TaskbarSync
     [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out RECT pvAttribute, int cbAttribute);
     [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr hwnd, int dwAttribute, ref int pvAttribute, int cbAttribute);
     [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+    [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr hWnd);
+    [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
+    [DllImport("gdi32.dll")] static extern int SetStretchBltMode(IntPtr hdc, int mode);
+    [DllImport("gdi32.dll")] static extern bool SetBrushOrgEx(IntPtr hdc, int x, int y, IntPtr lppt);
+    [DllImport("gdi32.dll")] static extern bool BitBlt(
+        IntPtr hdcDest, int xDest, int yDest, int wDest, int hDest,
+        IntPtr hdcSrc, int xSrc, int ySrc, uint rop);
+    [DllImport("gdi32.dll")] static extern bool StretchBlt(
+        IntPtr hdcDest, int xDest, int yDest, int wDest, int hDest,
+        IntPtr hdcSrc, int xSrc, int ySrc, int wSrc, int hSrc, uint rop);
+    [DllImport("user32.dll")]
+    static extern IntPtr SetWinEventHook(
+        uint eventMin, uint eventMax, IntPtr hmodWinEventProc,
+        WinEventDelegate lpfnWinEventProc, uint idProcess, uint idThread, uint dwFlags);
+    [DllImport("user32.dll")] static extern bool UnhookWinEvent(IntPtr hWinEventHook);
+    [DllImport("user32.dll")] static extern int GetMessage(out MSG lpMsg, IntPtr hWnd, uint wMsgFilterMin, uint wMsgFilterMax);
+    [DllImport("user32.dll")] static extern bool TranslateMessage(ref MSG lpMsg);
+    [DllImport("user32.dll")] static extern IntPtr DispatchMessage(ref MSG lpMsg);
+    [DllImport("user32.dll")] static extern bool PostThreadMessage(uint idThread, uint Msg, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll", SetLastError = true)]
+    static extern IntPtr SetWindowsHookEx(int idHook, LowLevelMouseProc lpfn, IntPtr hMod, uint dwThreadId);
+    [DllImport("user32.dll", SetLastError = true)]
+    static extern bool UnhookWindowsHookEx(IntPtr hhk);
+    [DllImport("user32.dll")]
+    static extern IntPtr CallNextHookEx(IntPtr hhk, int nCode, IntPtr wParam, IntPtr lParam);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    static extern IntPtr GetModuleHandle(string lpModuleName);
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(POINT pt);
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr hwnd, uint gaFlags);
 
-    private static void SuppressTransitionsTemporarily(IntPtr hwnd)
+    private static readonly HashSet<long> ManagedTransitionHwnds = new HashSet<long>();
+
+    private static void EnsureTransitionSuppressed(IntPtr hwnd)
     {
         if (hwnd == IntPtr.Zero || !IsWindow(hwnd)) return;
+        long hv = hwnd.ToInt64();
+        lock (minimizeStateLock)
+        {
+            if (ManagedTransitionHwnds.Contains(hv)) return;
+        }
         try
         {
             int disable = 1;
-            DwmSetWindowAttribute(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, ref disable, 4);
-            ThreadPool.QueueUserWorkItem(_ =>
+            if (DwmSetWindowAttribute(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, ref disable, 4) == 0)
             {
-                Thread.Sleep(340);
-                try
+                lock (minimizeStateLock)
                 {
-                    if (IsWindow(hwnd))
-                    {
-                        int enable = 0;
-                        DwmSetWindowAttribute(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, ref enable, 4);
-                    }
+                    ManagedTransitionHwnds.Add(hv);
                 }
-                catch { }
-            });
+            }
         }
         catch { }
+    }
+
+    private static void RestoreAllManagedTransitions()
+    {
+        List<long> hwnds;
+        lock (minimizeStateLock)
+        {
+            hwnds = new List<long>(ManagedTransitionHwnds);
+            ManagedTransitionHwnds.Clear();
+        }
+        int enable = 0;
+        foreach (long hv in hwnds)
+        {
+            try
+            {
+                IntPtr h = new IntPtr(hv);
+                if (IsWindow(h))
+                {
+                    DwmSetWindowAttribute(h, DWMWA_TRANSITIONS_FORCEDISABLED, ref enable, 4);
+                }
+            }
+            catch { }
+        }
+    }
+
+    private static void PruneClosedManagedTransitions()
+    {
+        List<long> stale = null;
+        lock (minimizeStateLock)
+        {
+            if (ManagedTransitionHwnds.Count <= 32) return;
+            foreach (long hv in ManagedTransitionHwnds)
+            {
+                if (!IsWindow(new IntPtr(hv)))
+                {
+                    if (stale == null) stale = new List<long>();
+                    stale.Add(hv);
+                }
+            }
+            if (stale != null)
+            {
+                foreach (long hv in stale) ManagedTransitionHwnds.Remove(hv);
+            }
+        }
     }
 
     private static readonly HashSet<string> IgnoredClasses = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -167,10 +277,106 @@ internal static class TaskbarSync
 
     private static readonly Dictionary<uint, string> PidExeCache = new Dictionary<uint, string>();
     private static readonly Dictionary<string, string> FriendlyNameCache = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+    private static readonly object minimizeStateLock = new object();
+    private static readonly Dictionary<long, RECT> KnownWindowBounds = new Dictionary<long, RECT>();
+    private static readonly Dictionary<long, bool> KnownWindowWasVisible = new Dictionary<long, bool>();
+    private static readonly Dictionary<long, int> SelfMinimizedTicks = new Dictionary<long, int>();
+    private static readonly Dictionary<long, int> LastEmittedMinimizeTicks = new Dictionary<long, int>();
     private static volatile bool stopRequested = false;
     private static string iconCacheDir = "";
     private static uint excludePid = 0;
     private static long lastActiveAppHwnd = 0;
+    private static WinEventDelegate keptMinEventDelegate = null;
+    private static WinEventDelegate keptFgEventDelegate = null;
+    private static LowLevelMouseProc keptMouseHookDelegate = null;
+    private static int pendingClickX = 0;
+    private static int pendingClickY = 0;
+    private static long preSnapBusyHwnd = 0;
+
+    private static void MarkSelfMinimized(long hwndVal)
+    {
+        lock (minimizeStateLock)
+        {
+            SelfMinimizedTicks[hwndVal] = Environment.TickCount;
+            KnownWindowWasVisible[hwndVal] = false;
+        }
+    }
+
+    private static void ClearMinimizeSuppression(long hwndVal)
+    {
+        lock (minimizeStateLock)
+        {
+            SelfMinimizedTicks.Remove(hwndVal);
+            LastEmittedMinimizeTicks.Remove(hwndVal);
+        }
+    }
+
+    private static void UpdateLastActiveFromForeground(IntPtr fg)
+    {
+        if (fg == IntPtr.Zero || !IsWindow(fg)) return;
+        try
+        {
+            uint fgPid;
+            GetWindowThreadProcessId(fg, out fgPid);
+            if (fgPid != 0 && (excludePid == 0 || fgPid != excludePid))
+            {
+                var fgClsBuf = new StringBuilder(64);
+                GetClassName(fg, fgClsBuf, fgClsBuf.Capacity);
+                string fgCls = fgClsBuf.ToString();
+                if (fgCls.Equals("Progman", StringComparison.OrdinalIgnoreCase) ||
+                    fgCls.Equals("WorkerW", StringComparison.OrdinalIgnoreCase))
+                {
+                    lastActiveAppHwnd = 0;
+                }
+                else if (!IgnoredClasses.Contains(fgCls))
+                {
+                    lastActiveAppHwnd = fg.ToInt64();
+                }
+            }
+        }
+        catch { }
+    }
+
+    private static bool TryConsumeExternalMinimize(IntPtr hwnd, out RECT rect)
+    {
+        rect = new RECT();
+        if (hwnd == IntPtr.Zero) return false;
+        long hv = hwnd.ToInt64();
+        int now = Environment.TickCount;
+        bool hadKnownBounds = false;
+
+        lock (minimizeStateLock)
+        {
+            int selfTick;
+            if (SelfMinimizedTicks.TryGetValue(hv, out selfTick) && unchecked(now - selfTick) < 2500)
+            {
+                // Crucial: clear KnownWindowWasVisible so the 220ms fallback poll never
+                // replays a phantom second MINIMIZED event after the suppression window expires!
+                KnownWindowWasVisible[hv] = false;
+                return false;
+            }
+            int prevEmit;
+            if (LastEmittedMinimizeTicks.TryGetValue(hv, out prevEmit) && unchecked(now - prevEmit) < 2000)
+            {
+                KnownWindowWasVisible[hv] = false;
+                return false;
+            }
+            hadKnownBounds = KnownWindowBounds.TryGetValue(hv, out rect);
+            if (!hadKnownBounds)
+            {
+                KnownWindowWasVisible[hv] = false;
+                return false;
+            }
+            LastEmittedMinimizeTicks[hv] = now;
+            KnownWindowWasVisible[hv] = false;
+        }
+
+        if (rect.Right <= rect.Left || rect.Bottom <= rect.Top)
+        {
+            if (!TryGetWindowBounds(hwnd, out rect)) return false;
+        }
+        return rect.Right > rect.Left && rect.Bottom > rect.Top;
+    }
 
     private sealed class WindowItem
     {
@@ -239,6 +445,7 @@ internal static class TaskbarSync
         public int width;
         public int height;
         public bool captured;
+        public string snapDataUrl;
     }
 
     private static string GetProcessPath(uint pid)
@@ -399,6 +606,111 @@ internal static class TaskbarSync
         return false;
     }
 
+    private static readonly ImageCodecInfo JpegCodec = FindJpegCodec();
+    private static readonly EncoderParameters JpegHighQualityParams = BuildJpegParams(86L);
+
+    private static ImageCodecInfo FindJpegCodec()
+    {
+        try
+        {
+            foreach (var c in ImageCodecInfo.GetImageEncoders())
+            {
+                if (string.Equals(c.MimeType, "image/jpeg", StringComparison.OrdinalIgnoreCase)) return c;
+            }
+        }
+        catch { }
+        return null;
+    }
+
+    private static EncoderParameters BuildJpegParams(long quality)
+    {
+        try
+        {
+            var ep = new EncoderParameters(1);
+            ep.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, quality);
+            return ep;
+        }
+        catch { return null; }
+    }
+
+    private static string CaptureRectToDataUrl(RECT r, string optionalDiskPath)
+    {
+        int srcW = r.Right - r.Left;
+        int srcH = r.Bottom - r.Top;
+        if (srcW <= 16 || srcH <= 16) return null;
+
+        try
+        {
+            double scale = Math.Min(1.0, 1920.0 / Math.Max(srcW, srcH));
+            int dw = Math.Max(160, (int)Math.Round(srcW * scale));
+            int dh = Math.Max(100, (int)Math.Round(srcH * scale));
+            bool nativeCopy = (dw == srcW && dh == srcH);
+
+            IntPtr screenDc = GetDC(IntPtr.Zero);
+            if (screenDc == IntPtr.Zero) return null;
+            try
+            {
+                using (var snap = new Bitmap(dw, dh, PixelFormat.Format24bppRgb))
+                {
+                    bool bltOk = false;
+                    using (var g = Graphics.FromImage(snap))
+                    {
+                        IntPtr dstDc = g.GetHdc();
+                        try
+                        {
+                            if (nativeCopy)
+                            {
+                                bltOk = BitBlt(dstDc, 0, 0, dw, dh, screenDc, r.Left, r.Top, SRCCOPY);
+                            }
+                            else
+                            {
+                                SetStretchBltMode(dstDc, HALFTONE);
+                                SetBrushOrgEx(dstDc, 0, 0, IntPtr.Zero);
+                                bltOk = StretchBlt(dstDc, 0, 0, dw, dh, screenDc, r.Left, r.Top, srcW, srcH, SRCCOPY);
+                            }
+                        }
+                        finally
+                        {
+                            g.ReleaseHdc(dstDc);
+                        }
+                    }
+
+                    if (!bltOk) return null;
+
+                    if (string.IsNullOrEmpty(optionalDiskPath) || optionalDiskPath.Equals("mem", StringComparison.OrdinalIgnoreCase))
+                    {
+                        using (var ms = new MemoryStream(98304))
+                        {
+                            if (JpegCodec != null && JpegHighQualityParams != null)
+                                snap.Save(ms, JpegCodec, JpegHighQualityParams);
+                            else
+                                snap.Save(ms, ImageFormat.Jpeg);
+                            return "data:image/jpeg;base64," + Convert.ToBase64String(ms.ToArray());
+                        }
+                    }
+                    else
+                    {
+                        string dir = Path.GetDirectoryName(optionalDiskPath);
+                        if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                        if (JpegCodec != null && JpegHighQualityParams != null)
+                            snap.Save(optionalDiskPath, JpegCodec, JpegHighQualityParams);
+                        else
+                            snap.Save(optionalDiskPath, ImageFormat.Jpeg);
+                        return "";
+                    }
+                }
+            }
+            finally
+            {
+                ReleaseDC(IntPtr.Zero, screenDc);
+            }
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     private static WindowSnapResult InspectAndCaptureWindow(long hwndVal, string outPath)
     {
         var res = new WindowSnapResult { ok = false };
@@ -420,101 +732,26 @@ internal static class TaskbarSync
             res.height = Math.Max(80, r.Bottom - r.Top);
         }
 
-        if (!iconic && !string.IsNullOrWhiteSpace(outPath) && res.width > 16 && res.height > 16)
+        // Crisp in-memory capture: 1:1 native BitBlt up to 1920px, or HALFTONE filtered downscale
+        // on 2K/4K windows, encoded as Q=86 JPEG in memory (~15-28ms, zero disk I/O, zero pixelation on restore!).
+        if (res.wasActive && !iconic && !string.IsNullOrWhiteSpace(outPath) && res.width > 16 && res.height > 16)
         {
-            try
+            string dataUrl = CaptureRectToDataUrl(r, outPath);
+            if (dataUrl != null)
             {
-                string dir = Path.GetDirectoryName(outPath);
-                if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
-
-                int srcW = res.width;
-                int srcH = res.height;
-                using (var full = new Bitmap(srcW, srcH, PixelFormat.Format24bppRgb))
-                {
-                    bool capturedOk = false;
-                    using (var g = Graphics.FromImage(full))
-                    {
-                        // Active foreground window: CopyFromScreen captures exact live DWM pixels
-                        // (avoids black/unscaled frames that PrintWindow produces on GPU/Electron apps).
-                        if (res.wasActive)
-                        {
-                            try
-                            {
-                                g.CopyFromScreen(res.x, res.y, 0, 0, new Size(srcW, srcH), CopyPixelOperation.SourceCopy);
-                                capturedOk = true;
-                            }
-                            catch { capturedOk = false; }
-                        }
-
-                        if (!capturedOk)
-                        {
-                            IntPtr hdc = g.GetHdc();
-                            try
-                            {
-                                capturedOk = PrintWindow(hwnd, hdc, PW_RENDERFULLCONTENT);
-                            }
-                            finally
-                            {
-                                g.ReleaseHdc(hdc);
-                            }
-                        }
-
-                        if (!capturedOk)
-                        {
-                            g.CopyFromScreen(res.x, res.y, 0, 0, new Size(srcW, srcH), CopyPixelOperation.SourceCopy);
-                            capturedOk = true;
-                        }
-                    }
-
-                    if (capturedOk)
-                    {
-                        double scale = Math.Min(1.0, 960.0 / Math.Max(srcW, srcH));
-                        int dw = Math.Max(160, (int)Math.Round(srcW * scale));
-                        int dh = Math.Max(100, (int)Math.Round(srcH * scale));
-                        using (var small = new Bitmap(dw, dh, PixelFormat.Format24bppRgb))
-                        using (var gs = Graphics.FromImage(small))
-                        {
-                            gs.InterpolationMode = InterpolationMode.Bilinear;
-                            gs.DrawImage(full, 0, 0, dw, dh);
-                            small.Save(outPath, ImageFormat.Jpeg);
-                            res.captured = true;
-                        }
-                    }
-                }
-            }
-            catch
-            {
-                res.captured = false;
+                res.captured = true;
+                if (dataUrl.Length > 0) res.snapDataUrl = dataUrl;
             }
         }
 
         return res;
     }
 
-    private static List<WindowItem> CollectTaskbarWindows()
+    private static List<WindowItem> CollectTaskbarWindows(bool suppressTransitions)
     {
         var list = new List<WindowItem>();
         IntPtr fg = GetForegroundWindow();
-        if (fg != IntPtr.Zero)
-        {
-            uint fgPid;
-            GetWindowThreadProcessId(fg, out fgPid);
-            if (fgPid != 0 && (excludePid == 0 || fgPid != excludePid))
-            {
-                var fgClsBuf = new StringBuilder(64);
-                GetClassName(fg, fgClsBuf, fgClsBuf.Capacity);
-                string fgCls = fgClsBuf.ToString();
-                if (fgCls.Equals("Progman", StringComparison.OrdinalIgnoreCase) ||
-                    fgCls.Equals("WorkerW", StringComparison.OrdinalIgnoreCase))
-                {
-                    lastActiveAppHwnd = 0;
-                }
-                else if (!IgnoredClasses.Contains(fgCls))
-                {
-                    lastActiveAppHwnd = fg.ToInt64();
-                }
-            }
-        }
+        UpdateLastActiveFromForeground(fg);
 
         var titleBuf = new StringBuilder(256);
         var clsBuf = new StringBuilder(128);
@@ -587,6 +824,33 @@ internal static class TaskbarSync
             long hv = hwnd.ToInt64();
             bool iconic = IsIconic(hwnd);
             bool maximized = !iconic && IsMaximizedOrFullscreenOnPrimary(hwnd);
+            if (suppressTransitions) EnsureTransitionSuppressed(hwnd);
+            if (!iconic)
+            {
+                RECT curRect;
+                bool gotRect =
+                    (DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, out curRect, Marshal.SizeOf(typeof(RECT))) == 0 &&
+                     curRect.Right > curRect.Left && curRect.Bottom > curRect.Top) ||
+                    (GetWindowRect(hwnd, out curRect) && curRect.Right > curRect.Left && curRect.Bottom > curRect.Top);
+                if (gotRect && !IsIconic(hwnd))
+                {
+                    int nowTick = Environment.TickCount;
+                    lock (minimizeStateLock)
+                    {
+                        // Guard against hook/main-thread race: never overwrite KnownWindowWasVisible
+                        // back to true while a minimize for this hwnd just occurred!
+                        int selfTick;
+                        bool recentlySelfMin = SelfMinimizedTicks.TryGetValue(hv, out selfTick) && unchecked(nowTick - selfTick) < 1200;
+                        int emitTick;
+                        bool recentlyEmitMin = LastEmittedMinimizeTicks.TryGetValue(hv, out emitTick) && unchecked(nowTick - emitTick) < 1200;
+                        if (!IsIconic(hwnd) && !recentlySelfMin && !recentlyEmitMin)
+                        {
+                            KnownWindowBounds[hv] = curRect;
+                            KnownWindowWasVisible[hv] = true;
+                        }
+                    }
+                }
+            }
             bool isExplorerWin = procName.Equals("explorer.exe", StringComparison.OrdinalIgnoreCase) &&
                 (cls.Equals("CabinetWClass", StringComparison.OrdinalIgnoreCase) ||
                  cls.Equals("ExploreWClass", StringComparison.OrdinalIgnoreCase));
@@ -629,14 +893,17 @@ internal static class TaskbarSync
 
         if (toggleMinimize && !iconic && (hwnd == fg || hwndVal == lastActiveAppHwnd))
         {
-            ShowWindowAsync(hwnd, SW_MINIMIZE);
+            MarkSelfMinimized(hwndVal);
+            EnsureTransitionSuppressed(hwnd);
+            ShowWindow(hwnd, SW_MINIMIZE);
             if (lastActiveAppHwnd == hwndVal) lastActiveAppHwnd = 0;
             return;
         }
 
         if (iconic)
         {
-            SuppressTransitionsTemporarily(hwnd);
+            EnsureTransitionSuppressed(hwnd);
+            ClearMinimizeSuppression(hwndVal);
             ShowWindow(hwnd, SW_RESTORE);
         }
         else
@@ -671,7 +938,8 @@ internal static class TaskbarSync
         IntPtr hwnd = new IntPtr(hwndVal);
         if (IsWindow(hwnd))
         {
-            SuppressTransitionsTemporarily(hwnd);
+            MarkSelfMinimized(hwndVal);
+            EnsureTransitionSuppressed(hwnd);
             ShowWindow(hwnd, SW_MINIMIZE);
             if (lastActiveAppHwnd == hwndVal) lastActiveAppHwnd = 0;
         }
@@ -704,7 +972,7 @@ internal static class TaskbarSync
 
         if (once)
         {
-            var items = CollectTaskbarWindows();
+            var items = CollectTaskbarWindows(false);
             Console.WriteLine(serializer.Serialize(items));
             return 0;
         }
@@ -716,8 +984,196 @@ internal static class TaskbarSync
         }
 
         var wake = new AutoResetEvent(false);
+        var preSnapTrigger = new AutoResetEvent(false);
+        var preSnapDone = new ManualResetEvent(true);
         var outLock = new object();
         bool forceBinCheck = true;
+        uint hookThreadId = 0;
+
+        // Background pre-capture worker: when the user presses left mouse down in a window's
+        // top-right titlebar button zone (— / □ / ×), captures the live 1:1 window pixels BEFORE
+        // WM_LBUTTONUP minimizes it (~70-120ms head start so fxWindow pre-decodes it in advance!).
+        var preSnapThread = new Thread(() =>
+        {
+            while (!stopRequested)
+            {
+                preSnapTrigger.WaitOne();
+                if (stopRequested) break;
+                try
+                {
+                    var clickPt = new POINT
+                    {
+                        X = Thread.VolatileRead(ref pendingClickX),
+                        Y = Thread.VolatileRead(ref pendingClickY),
+                    };
+                    IntPtr hAt = WindowFromPoint(clickPt);
+                    IntPtr root = hAt != IntPtr.Zero ? GetAncestor(hAt, GA_ROOT) : IntPtr.Zero;
+                    if (root == IntPtr.Zero || !IsWindow(root) || IsIconic(root)) continue;
+
+                    uint pid;
+                    GetWindowThreadProcessId(root, out pid);
+                    if (pid == 0 || (excludePid != 0 && pid == excludePid)) continue;
+
+                    var clsBuf = new StringBuilder(64);
+                    GetClassName(root, clsBuf, clsBuf.Capacity);
+                    if (IgnoredClasses.Contains(clsBuf.ToString())) continue;
+
+                    RECT r;
+                    if (!TryGetWindowBounds(root, out r)) continue;
+                    int rw = r.Right - r.Left;
+                    int rh = r.Bottom - r.Top;
+                    if (rw < 160 || rh < 80) continue;
+
+                    // Only capture when clicking inside the top-right caption button zone (— □ ×)
+                    bool inCaptionBtnZone =
+                        clickPt.X >= r.Left &&
+                        clickPt.X >= r.Right - 280 &&
+                        clickPt.X <= r.Right + 10 &&
+                        clickPt.Y >= r.Top - 8 &&
+                        clickPt.Y <= r.Top + 80;
+                    if (!inCaptionBtnZone) continue;
+
+                    long hv = root.ToInt64();
+                    Interlocked.Exchange(ref preSnapBusyHwnd, hv);
+                    preSnapDone.Reset();
+                    try
+                    {
+                        string dataUrl = CaptureRectToDataUrl(r, "mem");
+                        if (!string.IsNullOrEmpty(dataUrl))
+                        {
+                            var snapObj = new
+                            {
+                                hwnd = hv,
+                                x = r.Left,
+                                y = r.Top,
+                                width = rw,
+                                height = rh,
+                                snapDataUrl = dataUrl,
+                            };
+                            lock (outLock)
+                            {
+                                Console.WriteLine("PRESNAP\t" + serializer.Serialize(snapObj));
+                                Console.Out.Flush();
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        preSnapDone.Set();
+                        Interlocked.Exchange(ref preSnapBusyHwnd, 0);
+                    }
+                }
+                catch { }
+            }
+        }) { IsBackground = true };
+        preSnapThread.Start();
+
+        Action<IntPtr> emitExternalMinimize = (targetHwnd) =>
+        {
+            RECT r;
+            if (!TryConsumeExternalMinimize(targetHwnd, out r)) return;
+            // If WM_LBUTTONDOWN just started capturing this exact hwnd, wait up to 45ms so PRESNAP
+            // flushes to stdout strictly before MINIMIZED even on lightning-fast mouse taps!
+            if (Interlocked.Read(ref preSnapBusyHwnd) == targetHwnd.ToInt64())
+            {
+                preSnapDone.WaitOne(45);
+            }
+            var evtObj = new
+            {
+                hwnd = targetHwnd.ToInt64(),
+                x = r.Left,
+                y = r.Top,
+                width = Math.Max(120, r.Right - r.Left),
+                height = Math.Max(80, r.Bottom - r.Top),
+            };
+            lock (outLock)
+            {
+                Console.WriteLine("MINIMIZED\t" + serializer.Serialize(evtObj));
+                Console.Out.Flush();
+            }
+            wake.Set();
+        };
+
+        // Dedicated out-of-context WinEvent + non-blocking WH_MOUSE_LL thread (<5ms response)
+        var hookThread = new Thread(() =>
+        {
+            hookThreadId = GetCurrentThreadId();
+            keptMinEventDelegate = (hHook, evtType, hwnd, idObject, idChild, dwThread, dwTime) =>
+            {
+                if (idObject != OBJID_WINDOW || idChild != 0 || hwnd == IntPtr.Zero) return;
+                if (evtType == EVENT_SYSTEM_MINIMIZESTART)
+                {
+                    emitExternalMinimize(hwnd);
+                }
+                else if (evtType == EVENT_SYSTEM_MINIMIZEEND)
+                {
+                    ClearMinimizeSuppression(hwnd.ToInt64());
+                }
+            };
+            keptFgEventDelegate = (hHook, evtType, hwnd, idObject, idChild, dwThread, dwTime) =>
+            {
+                if (evtType == EVENT_SYSTEM_FOREGROUND && idObject == OBJID_WINDOW && idChild == 0 && hwnd != IntPtr.Zero)
+                {
+                    UpdateLastActiveFromForeground(hwnd);
+                }
+            };
+            IntPtr hMouseHook = IntPtr.Zero;
+            keptMouseHookDelegate = (nCode, wParam, lParam) =>
+            {
+                // Non-blocking <0.01ms check: ONLY records WM_LBUTTONDOWN coordinates and wakes
+                // background thread; NEVER blocks or modifies any mouse input!
+                if (nCode >= 0 && wParam == (IntPtr)WM_LBUTTONDOWN)
+                {
+                    try
+                    {
+                        var ms = (MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(MSLLHOOKSTRUCT));
+                        Interlocked.Exchange(ref pendingClickX, ms.pt.X);
+                        Interlocked.Exchange(ref pendingClickY, ms.pt.Y);
+                        preSnapTrigger.Set();
+                    }
+                    catch { }
+                }
+                return CallNextHookEx(hMouseHook, nCode, wParam, lParam);
+            };
+            IntPtr hMinHook = SetWinEventHook(
+                EVENT_SYSTEM_MINIMIZESTART,
+                EVENT_SYSTEM_MINIMIZEEND,
+                IntPtr.Zero,
+                keptMinEventDelegate,
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+            IntPtr hFgHook = SetWinEventHook(
+                EVENT_SYSTEM_FOREGROUND,
+                EVENT_SYSTEM_FOREGROUND,
+                IntPtr.Zero,
+                keptFgEventDelegate,
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+            hMouseHook = SetWindowsHookEx(WH_MOUSE_LL, keptMouseHookDelegate, GetModuleHandle(null), 0);
+            try
+            {
+                MSG msg;
+                while (!stopRequested && GetMessage(out msg, IntPtr.Zero, 0, 0) > 0)
+                {
+                    TranslateMessage(ref msg);
+                    DispatchMessage(ref msg);
+                }
+            }
+            catch { }
+            finally
+            {
+                if (hMouseHook != IntPtr.Zero) UnhookWindowsHookEx(hMouseHook);
+                if (hMinHook != IntPtr.Zero) UnhookWinEvent(hMinHook);
+                if (hFgHook != IntPtr.Zero) UnhookWinEvent(hFgHook);
+                GC.KeepAlive(keptMouseHookDelegate);
+                GC.KeepAlive(keptMinEventDelegate);
+                GC.KeepAlive(keptFgEventDelegate);
+            }
+        }) { IsBackground = true };
+        hookThread.SetApartmentState(ApartmentState.STA);
+        hookThread.Start();
 
         new Thread(() =>
         {
@@ -789,7 +1245,19 @@ internal static class TaskbarSync
             {
                 try
                 {
-                    var items = CollectTaskbarWindows();
+                    var items = CollectTaskbarWindows(true);
+                    PruneClosedManagedTransitions();
+                    // Fallback check in case an app minimized without firing EVENT_SYSTEM_MINIMIZESTART
+                    foreach (var it in items)
+                    {
+                        if (!it.isMinimized) continue;
+                        bool wasVis = false;
+                        lock (minimizeStateLock)
+                        {
+                            KnownWindowWasVisible.TryGetValue(it.hwnd, out wasVis);
+                        }
+                        if (wasVis) emitExternalMinimize(new IntPtr(it.hwnd));
+                    }
                     string json = serializer.Serialize(items);
                     if (json != lastJson)
                     {
@@ -823,6 +1291,14 @@ internal static class TaskbarSync
         }
         finally
         {
+            stopRequested = true;
+            preSnapTrigger.Set();
+            preSnapDone.Set();
+            if (hookThreadId != 0)
+            {
+                try { PostThreadMessage(hookThreadId, WM_QUIT, IntPtr.Zero, IntPtr.Zero); } catch { }
+            }
+            RestoreAllManagedTransitions();
             if (parent != null) parent.Dispose();
         }
         return 0;

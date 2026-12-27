@@ -21,6 +21,8 @@ contextBridge.exposeInMainWorld('dockAPI', {
   openRecycleBin: () => ipcRenderer.invoke('shell:open-recycle-bin'),
   emptyRecycleBin: () => ipcRenderer.invoke('shell:empty-recycle-bin'),
   reportTrashRect: (rect) => ipcRenderer.send('dock:trash-rect-reply', rect),
+  reportItemRect: (reqId, rect) => ipcRenderer.send('dock:item-rect-reply', { reqId, rect }),
+  reportAllItemRects: (rects) => ipcRenderer.send('dock:item-rects', rects),
   setIgnoreMouse: (ignore) => ipcRenderer.send('dock:set-ignore-mouse', ignore),
   quitApp: () => ipcRenderer.send('app:quit'),
 
@@ -53,5 +55,10 @@ contextBridge.exposeInMainWorld('dockAPI', {
     const handler = () => cb();
     ipcRenderer.on('dock:request-trash-rect', handler);
     return () => ipcRenderer.removeListener('dock:request-trash-rect', handler);
+  },
+  onRequestItemRect: (cb) => {
+    const handler = (_, payload) => cb(payload);
+    ipcRenderer.on('dock:request-item-rect', handler);
+    return () => ipcRenderer.removeListener('dock:request-item-rect', handler);
   },
 });

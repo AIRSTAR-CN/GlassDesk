@@ -108,11 +108,13 @@ function readWindowsTaskbarPinnedApps(electronShell) {
 }
 
 class TaskbarService {
-  constructor(projectRoot, iconCacheDir, onUpdate, onBinUpdate) {
-    this.exePath = path.join(projectRoot, 'native', 'TaskbarSyncV6.exe');
+  constructor(projectRoot, iconCacheDir, onUpdate, onBinUpdate, onExternalMinimize, onPreSnap) {
+    this.exePath = path.join(projectRoot, 'native', 'TaskbarSyncV11.exe');
     this.iconCacheDir = iconCacheDir;
     this.onUpdate = onUpdate;
     this.onBinUpdate = onBinUpdate;
+    this.onExternalMinimize = onExternalMinimize;
+    this.onPreSnap = onPreSnap;
     this.child = null;
     this.running = false;
     this.restartTimer = null;
@@ -224,6 +226,16 @@ class TaskbarService {
               this.hasBinInit = true;
               this.onBinUpdate?.(parsed, prev, initialized);
             }
+          } else if (line.startsWith('PRESNAP\t')) {
+            try {
+              const evt = JSON.parse(line.slice(8));
+              if (evt && evt.hwnd && evt.snapDataUrl) this.onPreSnap?.(evt);
+            } catch {}
+          } else if (line.startsWith('MINIMIZED\t')) {
+            try {
+              const evt = JSON.parse(line.slice(10));
+              if (evt && evt.hwnd) this.onExternalMinimize?.(evt);
+            } catch {}
           } else if (line.startsWith('SNAPWIN\t')) {
             const firstTab = line.indexOf('\t');
             const secondTab = line.indexOf('\t', firstTab + 1);
@@ -283,7 +295,7 @@ class TaskbarService {
       const reqId = String(++this.snapSeq);
       const timer = setTimeout(() => {
         if (this.pendingSnaps.delete(reqId)) resolve({ ok: false });
-      }, 280);
+      }, 360);
       this.pendingSnaps.set(reqId, (res) => {
         clearTimeout(timer);
         resolve(res || { ok: false });
@@ -320,9 +332,15 @@ class TaskbarService {
     if (this.child) {
       const proc = this.child;
       this.child = null;
+      // Graceful exit so TaskbarSyncV8 runs finally { RestoreAllManagedTransitions(); }
+      // before terminating (never synchronously TerminateProcess before DWM restore completes).
+      const killTimer = setTimeout(() => {
+        try { proc.kill(); } catch {}
+      }, 1200);
+      if (typeof killTimer.unref === 'function') killTimer.unref();
+      proc.once('exit', () => clearTimeout(killTimer));
       try { proc.stdin.write('exit\n'); } catch {}
       try { proc.stdin.end(); } catch {}
-      try { proc.kill(); } catch {}
     }
   }
 }
