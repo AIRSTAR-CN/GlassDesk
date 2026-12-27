@@ -972,6 +972,8 @@
     const syncTb = document.getElementById('chk-dock-sync-taskbar');
     if (syncTb) syncTb.checked = cfg.dock.syncTaskbar !== false;
     document.getElementById('chk-dock-autohide').checked = Boolean(cfg.dock.autoHide);
+    const hideMaxEl = document.getElementById('chk-dock-hide-maximized');
+    if (hideMaxEl) hideMaxEl.checked = cfg.dock.hideOnMaximized !== false;
     document.getElementById('chk-hide-icons').checked = Boolean(cfg.hideOriginalIcons && cfg.showPublicDesktop);
     document.getElementById('chk-hide-icons').disabled = !cfg.showPublicDesktop;
     const playIntroEl = document.getElementById('chk-play-intro');
@@ -1302,6 +1304,9 @@
     });
     document.getElementById('chk-dock-autohide').addEventListener('change', async (e) => {
       await window.glassAPI.updateConfig({ dock: { autoHide: e.target.checked } });
+    });
+    document.getElementById('chk-dock-hide-maximized')?.addEventListener('change', async (e) => {
+      await window.glassAPI.updateConfig({ dock: { hideOnMaximized: e.target.checked } });
     });
 
     // Audio Wave Settings

@@ -10,6 +10,6 @@ try {
     if ($LASTEXITCODE) { throw "IconExtractor compilation failed" }
     & "$net\csc.exe" /nologo /target:exe /optimize+ /out:AudioCapture.exe AudioCapture.cs
     if ($LASTEXITCODE) { throw "AudioCapture compilation failed" }
-    & "$net\csc.exe" /nologo /target:exe /optimize+ /out:TaskbarSyncV5.exe /reference:System.Drawing.dll /reference:System.Web.Extensions.dll TaskbarSync.cs
-    if ($LASTEXITCODE) { throw "TaskbarSyncV5 compilation failed" }
+    & "$net\csc.exe" /nologo /target:exe /optimize+ /out:TaskbarSyncV6.exe /reference:System.Drawing.dll /reference:System.Web.Extensions.dll TaskbarSync.cs
+    if ($LASTEXITCODE) { throw "TaskbarSyncV6 compilation failed" }
 } finally { Pop-Location }

@@ -24,26 +24,29 @@ function groupWindowsByApp(windows) {
         windowTitle: w.title || w.appName || '',
         isActive: Boolean(w.isActive),
         isMinimized: Boolean(w.isMinimized),
+        isMaximized: Boolean(w.isMaximized),
         isUwp: Boolean(w.isUwp),
         isRecycleBin: Boolean(w.isRecycleBin),
         hiconPath: w.hiconPath || '',
         activeHwnd: w.hwnd,
         hwnds: [w.hwnd],
-        windows: [{ hwnd: w.hwnd, title: w.title || w.appName || '', isActive: Boolean(w.isActive), isMinimized: Boolean(w.isMinimized) }],
+        windows: [{ hwnd: w.hwnd, title: w.title || w.appName || '', isActive: Boolean(w.isActive), isMinimized: Boolean(w.isMinimized), isMaximized: Boolean(w.isMaximized) }],
       };
       map.set(key, group);
     } else {
       group.hwnds.push(w.hwnd);
-      group.windows.push({ hwnd: w.hwnd, title: w.title || w.appName || '', isActive: Boolean(w.isActive), isMinimized: Boolean(w.isMinimized) });
+      group.windows.push({ hwnd: w.hwnd, title: w.title || w.appName || '', isActive: Boolean(w.isActive), isMinimized: Boolean(w.isMinimized), isMaximized: Boolean(w.isMaximized) });
       if (w.isActive) {
         group.isActive = true;
         group.activeHwnd = w.hwnd;
         group.windowTitle = w.title || group.windowTitle;
         group.isMinimized = false;
+        group.isMaximized = Boolean(w.isMaximized);
       } else if (!group.isActive && group.isMinimized && !w.isMinimized) {
         group.activeHwnd = w.hwnd;
         group.windowTitle = w.title || group.windowTitle;
         group.isMinimized = false;
+        group.isMaximized = Boolean(w.isMaximized);
       }
       if (!group.hiconPath && w.hiconPath) group.hiconPath = w.hiconPath;
     }
@@ -106,7 +109,7 @@ function readWindowsTaskbarPinnedApps(electronShell) {
 
 class TaskbarService {
   constructor(projectRoot, iconCacheDir, onUpdate, onBinUpdate) {
-    this.exePath = path.join(projectRoot, 'native', 'TaskbarSyncV5.exe');
+    this.exePath = path.join(projectRoot, 'native', 'TaskbarSyncV6.exe');
     this.iconCacheDir = iconCacheDir;
     this.onUpdate = onUpdate;
     this.onBinUpdate = onBinUpdate;
@@ -120,6 +123,7 @@ class TaskbarService {
     this.snapSeq = 0;
     this.recycleBinCount = null;
     this.hasBinInit = false;
+    this.hasMaximizedForeground = false;
   }
 
   _stabilizeOrder(rawGroups) {
@@ -207,6 +211,7 @@ class TaskbarService {
           if (line.startsWith('WIN\t')) {
             try {
               const raw = JSON.parse(line.slice(4));
+              this.hasMaximizedForeground = Array.isArray(raw) && raw.some((w) => w && !w.isMinimized && w.isActive && w.isMaximized);
               this.latestGroups = this._stabilizeOrder(groupWindowsByApp(raw));
               this.onUpdate?.(this.latestGroups);
             } catch {}
@@ -295,6 +300,10 @@ class TaskbarService {
     return this.latestGroups;
   }
 
+  hasMaximizedForegroundWindow() {
+    return Boolean(this.hasMaximizedForeground);
+  }
+
   getRecycleBinCount() {
     return this.recycleBinCount;
   }
@@ -307,6 +316,7 @@ class TaskbarService {
     this.running = false;
     clearTimeout(this.restartTimer);
     this.latestGroups = [];
+    this.hasMaximizedForeground = false;
     if (this.child) {
       const proc = this.child;
       this.child = null;

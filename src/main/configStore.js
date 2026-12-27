@@ -23,6 +23,7 @@ const DEFAULT_CONFIG = {
     magnification: 1.55,
     position: 'above-taskbar', // 'above-taskbar' | 'screen-bottom'
     autoHide: false,
+    hideOnMaximized: true,
     syncTaskbar: true,
     pinnedItems: null,
   },

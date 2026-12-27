@@ -182,9 +182,37 @@ internal static class TaskbarSync
         public string title;
         public bool isActive;
         public bool isMinimized;
+        public bool isMaximized;
         public bool isUwp;
         public bool isRecycleBin;
         public string hiconPath;
+    }
+
+    private static bool IsMaximizedOrFullscreenOnPrimary(IntPtr hwnd)
+    {
+        try
+        {
+            IntPtr mon = MonitorFromWindow(hwnd, 2); // MONITOR_DEFAULTTONEAREST
+            if (mon == IntPtr.Zero) return false;
+            var mi = new MONITORINFO { cbSize = Marshal.SizeOf(typeof(MONITORINFO)) };
+            if (!GetMonitorInfo(mon, ref mi)) return false;
+            // Only hide the primary-monitor Dock when a window is maximized/fullscreen on the primary monitor
+            if ((mi.dwFlags & 1) == 0) return false;
+            if (IsZoomed(hwnd)) return true;
+            RECT r;
+            if (GetWindowRect(hwnd, out r))
+            {
+                if (r.Left <= mi.rcMonitor.Left + 2 &&
+                    r.Top <= mi.rcMonitor.Top + 2 &&
+                    r.Right >= mi.rcMonitor.Right - 2 &&
+                    r.Bottom >= mi.rcMonitor.Bottom - 2)
+                {
+                    return true;
+                }
+            }
+        }
+        catch { }
+        return false;
     }
 
     private static long QueryRecycleBinCount()
@@ -475,7 +503,13 @@ internal static class TaskbarSync
             {
                 var fgClsBuf = new StringBuilder(64);
                 GetClassName(fg, fgClsBuf, fgClsBuf.Capacity);
-                if (!IgnoredClasses.Contains(fgClsBuf.ToString()))
+                string fgCls = fgClsBuf.ToString();
+                if (fgCls.Equals("Progman", StringComparison.OrdinalIgnoreCase) ||
+                    fgCls.Equals("WorkerW", StringComparison.OrdinalIgnoreCase))
+                {
+                    lastActiveAppHwnd = 0;
+                }
+                else if (!IgnoredClasses.Contains(fgCls))
                 {
                     lastActiveAppHwnd = fg.ToInt64();
                 }
@@ -552,6 +586,7 @@ internal static class TaskbarSync
 
             long hv = hwnd.ToInt64();
             bool iconic = IsIconic(hwnd);
+            bool maximized = !iconic && IsMaximizedOrFullscreenOnPrimary(hwnd);
             bool isExplorerWin = procName.Equals("explorer.exe", StringComparison.OrdinalIgnoreCase) &&
                 (cls.Equals("CabinetWClass", StringComparison.OrdinalIgnoreCase) ||
                  cls.Equals("ExploreWClass", StringComparison.OrdinalIgnoreCase));
@@ -573,6 +608,7 @@ internal static class TaskbarSync
                 title = title,
                 isActive = !iconic && (hwnd == fg || hv == lastActiveAppHwnd),
                 isMinimized = iconic,
+                isMaximized = maximized,
                 isUwp = isUwp,
                 isRecycleBin = isRecycleBin,
                 hiconPath = hiconPath,
@@ -782,7 +818,7 @@ internal static class TaskbarSync
                     }
                 }
                 catch { }
-                wake.WaitOne(420);
+                wake.WaitOne(220);
             }
         }
         finally

@@ -46,14 +46,33 @@ button:focus-visible { outline: 2px solid #ace5ff; outline-offset: 2px; }
   inset: auto 0 10px;
   display: flex;
   justify-content: center;
-  transition: transform .38s var(--ease), opacity .25s ease;
+  transform: translate3d(0, 0, 0) scale(1);
+  opacity: 1;
+  transition:
+    transform .44s cubic-bezier(0.22, 1.12, 0.36, 1),
+    opacity .26s ease;
+  will-change: transform, opacity;
 }
 
-#dock-wrapper:not(.ready), #dock-wrapper.is-autohidden {
+#dock-wrapper:not(.ready),
+#dock-wrapper.is-autohidden,
+#dock-wrapper.is-max-hidden {
   opacity: 0;
-  transform: translateY(calc(100% + 16px));
+  transform: translate3d(0, calc(100% + 26px), 0) scale(0.92);
 }
-#dock-wrapper.is-autohidden { transition-duration: .26s; }
+#dock-wrapper.is-autohidden {
+  transition:
+    transform .28s cubic-bezier(0.32, 0.72, 0, 1),
+    opacity .20s ease;
+}
+#dock-wrapper.is-max-hidden {
+  transition:
+    transform .34s cubic-bezier(0.32, 0.72, 0, 1),
+    opacity .22s ease;
+}
+#dock-wrapper.is-max-hidden #dock-pill {
+  pointer-events: none;
+}
 
 #dock-pill, #dock-apps-group, #dock-open-group, #dock-utils-group {
   display: flex;

@@ -75,7 +75,24 @@
   let page = 0, pages = 1, base, scale, nodes = [], dividers = [];
   let extension = 0, frame = 0, previousTime = 0, focusX = null;
   let mouse = null, ignored = true, dragId = null, dragGroup = null, hideTimer = null;
-  let labelNode = null, halfLabel = 0, vacuumActive = false;
+  let labelNode = null, halfLabel = 0, vacuumActive = false, maximizedHidden = false;
+
+  function syncMaximizedHide() {
+    const shouldHide = Boolean(maximizedHidden && !vacuumActive);
+    const wasHidden = wrapper.classList.contains('is-max-hidden');
+    wrapper.classList.toggle('is-max-hidden', shouldHide);
+    if (shouldHide && !wasHidden) {
+      clearTimeout(hideTimer);
+      hideTimer = null;
+      closeMenu();
+      closePicker();
+      showLabel(null);
+      setFocus(null);
+      ignoreMouse(true);
+    } else if (!shouldHide && wasHidden) {
+      track(mouse);
+    }
+  }
 
   function ignoreMouse(ignore) {
     if (ignored === ignore) return;
@@ -649,6 +666,12 @@
   function track(point) {
     mouse = point;
     if (!config || dragId) return;
+    if (wrapper.classList.contains('is-max-hidden')) {
+      setFocus(null);
+      showLabel(null);
+      ignoreMouse(true);
+      return;
+    }
     const { autoHide } = config.dock;
     const hidden = wrapper.classList.contains('is-autohidden');
     const x = point?.x, y = point?.y;
@@ -798,6 +821,8 @@
 
     items = nextItems;
     openItems = nextOpen;
+    maximizedHidden = Boolean(data.maximizedHidden);
+    syncMaximizedHide();
 
     if (config && nextKey === lastStructureKey) {
       // Same icon set — update live window state & active indicator in place with zero jitter!
@@ -844,6 +869,7 @@
       clearTimeout(hideTimer);
       hideTimer = null;
       wrapper.classList.remove('is-autohidden');
+      syncMaximizedHide();
       showLabel(null);
       if (node) {
         node.el.classList.add('is-vacuum-host');
@@ -854,6 +880,7 @@
         node.el.classList.remove('is-vacuum-host', 'is-vacuum-permanent');
         if (st && st.fxType) triggerIconFx('util-trash', st.fxType);
       }
+      syncMaximizedHide();
       track(mouse);
     }
   });

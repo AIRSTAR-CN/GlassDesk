@@ -581,10 +581,14 @@ async function resolveDockItemsWithIcons() {
 
   const recycleBinIconUrl = iconMap.get('shell:RecycleBinFolder') || null;
 
+  const hideOnMaximized = cfg.dock?.hideOnMaximized !== false;
+  const maximizedHidden = Boolean(hideOnMaximized && taskbarService?.hasMaximizedForegroundWindow());
+
   return {
     items: enrichedPinned,
     openItems: enrichedOpen,
     recycleBinIconUrl,
+    maximizedHidden,
     recycleBin: {
       count: recycleBinCount === null ? 0 : recycleBinCount,
       known: recycleBinCount !== null,
@@ -636,7 +640,7 @@ function syncAudioService() {
 function syncTaskbarService() {
   if (!taskbarService || verifying || isQuitting) return;
   const cfg = configStore.get();
-  const shouldRun = Boolean(cfg.dock?.visible) && cfg.dock?.syncTaskbar !== false;
+  const shouldRun = Boolean(cfg.dock?.visible) && (cfg.dock?.syncTaskbar !== false || cfg.dock?.hideOnMaximized !== false);
   if (shouldRun) taskbarService.start();
   else taskbarService.stop();
 }
