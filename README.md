@@ -1,0 +1,101 @@
+<div align="center">
+
+# GlassDesk
+
+**适用于 Windows 11 的浅色磨砂玻璃桌面管理系统 & macOS 风格 Dock 栏**
+
+![Platform](https://img.shields.io/badge/Platform-Windows%2011%20(x64)-0078D4?style=flat-square&logo=windows11)
+![Electron](https://img.shields.io/badge/Electron-31.0-47848F?style=flat-square&logo=electron)
+![Release](https://img.shields.io/badge/Release-v0.1.0--beta.1-38BDF8?style=flat-square)
+![License](https://img.shields.io/badge/License-MIT-34C759?style=flat-square)
+
+*不改注册表 · 不替换 Explorer · 不移动桌面原文件 · 纯用户态安全运行*
+
+</div>
+
+---
+
+## ✨ 核心亮点
+
+| 模块 | 功能特色 |
+| :--- | :--- |
+| **🧊 浅色透明磨砂分类框** | 桌面快捷方式、文件夹、文档、网页与影音按类别集中收纳；支持**新建/编辑自定义分类栏**（自选图标、微光色、桌面项目勾选、后缀/关键词智能归类、独立归类与跨框拖拽）；点击任意分类框平滑扩散至屏幕中央，背景同步柔和磨砂虚化，收起后分类框从屏幕边缘滑入归位。 |
+| **🚀 仿 macOS Dock 栏 & 任务栏实时同步** | 悬停波浪放大与自由拖拽排序（锁死图标位置，不因最小化乱序）；实时同步 Windows 任务栏已打开的软件，支持**左键短按光球缩入/弹出液态融合动画**、**左键长按（300ms）磨砂窗口选择器**（同应用多窗口快速切换或关闭）、中键开新实例，以及一键导入 Windows 任务栏固定应用。 |
+| **🌊 对称流体声波 / 细腻细柱** | 通过 Windows 原生 WASAPI Loopback 只读监听系统播放音频并做实时 FFT 频谱分析，桌面中下方随音乐节奏对称起伏；支持**流体 + 细柱融合 / 对称流体声波 / 细腻对称细柱**三种样式、无框或玻璃底切换、自由拖动位置与灵敏度调节，静音自动休眠零占用。 |
+| **🌪️ 磨砂回收站磁盘清理 & 吸尘器动画** | 点击 Dock 回收站以磨砂玻璃面板浏览本机多块磁盘文件与文件夹，支持跨盘批量勾选与标红**「永久清除」**开关（带系统关键路径保护与二次防误删确认）；确认后触发全屏**吸尘器清理动画**——回收站放大聚光、顶部避开分类框横向顺序浮现对应磁盘、使用原文件高清图标从磁盘剥离并吸入回收站。 |
+| **🛡️ 系统安全与崩溃自愈** | 全程用户态运行，不修改 Windows 注册表、不注入/替换 `explorer.exe`；独立看门狗进程 `DesktopSessionV4` 实时监控进程与心跳，退出或异常无响应时自动恢复 Windows 原桌面图标。 |
+
+## 🏗️ 系统架构
+
+```mermaid
+flowchart LR
+  subgraph Electron["Electron 31 (沙箱隔离 / ContextIsolation)"]
+    Main["Main Process\n调度 · 扫描 · 图标缓存 · IPC"]
+    Desktop["Desktop Window\n磨砂分类框 · 声波 · 回收站清理面板"]
+    Dock["Dock Window\n波浪放大 · 任务栏同步 · 窗口选择卡"]
+    FX["FX Overlay Window\n光球融合缩放 · 吸尘器清理动画"]
+  end
+
+  subgraph Native["零外部依赖 Windows 原生助手 (.NET Framework 4.8)"]
+    DS["DesktopSessionV4\n安全隐显原图标 · HWND_BOTTOM · 截屏"]
+    TS["TaskbarSyncV5\n窗口枚举 · DWM 过渡控制 · 回收站查询"]
+    IE["IconExtractor\nIShellItemImageFactory 128px 图标"]
+    AC["AudioCapture\nWASAPI Loopback 24 段 FFT"]
+    DP["DesktopPositions\nUI Automation 初始坐标采集"]
+  end
+
+  Main <--> Desktop
+  Main <--> Dock
+  Main <--> FX
+  Main <--> DS
+  Main <--> TS
+  Main <--> IE
+  Main <--> AC
+  Main <--> DP
+```
+
+## ⚡ 快速上手
+
+### 环境要求
+- **操作系统**：Windows 11（64 位，内置 .NET Framework 4.8）
+- **运行环境**：[Node.js](https://nodejs.org/) 18+（推荐使用 LTS）
+
+### 安装与启动
+```powershell
+git clone https://github.com/AIRSTAR-CN/GlassDesk.git
+cd GlassDesk
+npm install
+```
+
+启动方式（任选其一，**无需管理员权限**）：
+- **静默启动（推荐）**：双击项目根目录的 `start-glassdesk.vbs`
+- **命令行启动**：在项目目录执行 `npm start` 或双击 `start-glassdesk.bat`
+
+> 如需自行重新编译全部 C# 原生模块，请先退出运行中的 GlassDesk，再在 64 位 Windows PowerShell 中执行：
+> ```powershell
+> .\native\build.ps1
+> ```
+
+## ⌨️ 快捷键与常用操作
+
+| 操作 / 快捷键 | 说明 |
+| :--- | :--- |
+| `Ctrl + Shift + Space` | 显示 / 隐藏桌面磨砂分类框（一键切回原桌面） |
+| `Ctrl + Alt + Q` | 安全退出 GlassDesk 并自动恢复 Windows 原桌面图标 |
+| `Ctrl + K`（桌面聚焦时） | 打开全局 Spotlight 搜索桌面文件、文件夹与快捷方式 |
+| `Esc` | 收起展开的分类框、设置面板、搜索框或回收站清理面板 |
+| **Dock 图标左键短按** | 启动应用 / 活跃窗口光球最小化缩入 / 最小化窗口光球弹出恢复 |
+| **Dock 图标左键长按（300ms）** | 弹出该应用的磨砂窗口选择卡（支持多窗口切换与关闭） |
+| **Dock 图标中键点击** | 为应用打开一个新窗口实例 |
+| **Dock 图标按住拖动** | 自由调整已固定区 / 已打开区各自的应用顺序 |
+
+## 🔒 安全与隐私说明
+
+1. **只读收纳，绝不乱动桌面文件**：桌面分类框仅读取并展示桌面项目，删除自定义分类栏不会删除任何真实文件。
+2. **受保护系统路径拦截**：磨砂回收站清理工具内置系统安全保护，自动拦截磁盘根目录、`C:\Windows`、`Program Files`、`Users\Default`、`Boot`、`Recovery`、`$Recycle.Bin`、UNC 网络路径及指向系统目录的符号链接；默认使用系统回收站（可还原），仅在主动勾选标红「永久清除」并通过二次确认后才彻底删除。
+3. **纯本地离线运行**：音频频谱采样与配置缓存（`%APPDATA%\glassdesk-win11`）完全在本地完成，不联网上传任何数据。
+4. **应急恢复**：若意外强制结束所有进程导致原桌面图标未显示，在桌面空白处右键选择 **「查看 → 显示桌面图标」** 即可立刻恢复。
+
+## 📄 开源协议
+
+本项目基于 [MIT License](LICENSE) 开源。

@@ -1,0 +1,442 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light-frost">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' glass-asset: data:; style-src 'self' 'unsafe-inline'; img-src 'self' glass-asset: data:;" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GlassDesk 磨砂桌面管理</title>
+  <link rel="stylesheet" href="../shared/glass-theme.css" />
+  <link rel="stylesheet" href="./desktop.css" />
+</head>
+<body class="waiting">
+  <div id="wallpaper-layer" class="wallpaper-layer"></div>
+  <!-- Main Workspace Container for Frosted Glass Boxes -->
+  <main id="desktop-stage" class="desktop-stage">
+    <div id="boxes-container" class="boxes-container"></div>
+    <section id="audio-wave-widget" class="audio-wave-widget interactive-surface" aria-label="桌面音乐声波">
+      <canvas id="audio-wave-canvas"></canvas>
+      <div class="wave-hover-controls">
+        <button id="wave-style-btn" class="wave-pill-btn" title="点击切换：流体+细柱 / 流体声波 / 细腻细柱">流体+细柱</button>
+      </div>
+    </section>
+  </main>
+
+  <!-- Smooth GPU-Animated Frosted Glass Backdrop (captures real apps/desktop underneath) -->
+  <div id="glass-backdrop-layer" class="glass-backdrop-layer hidden" aria-hidden="true">
+    <div id="glass-backdrop-image" class="glass-backdrop-image"></div>
+    <div id="glass-backdrop-tint" class="glass-backdrop-tint"></div>
+  </div>
+
+  <!-- Center-Diffusion Expanded Modal Backdrop & Morphing Glass Container -->
+  <div id="expanded-backdrop" class="expanded-backdrop hidden">
+    <section id="expanded-modal" class="expanded-modal interactive-surface" role="dialog" aria-modal="true">
+      <div class="modal-header">
+        <div class="modal-title-group">
+          <div id="modal-badge" class="box-icon-badge"></div>
+          <div>
+            <div class="modal-title-row">
+              <h2 id="modal-title">分类名称</h2>
+              <span id="modal-count" class="count-pill">0 项</span>
+            </div>
+            <p id="modal-subtitle" class="modal-subtitle">桌面集中管理</p>
+          </div>
+        </div>
+
+        <div class="modal-controls">
+          <div class="modal-search-wrap">
+            <svg viewBox="0 0 20 20" fill="none"><circle cx="9" cy="9" r="5.2" stroke="currentColor" stroke-width="1.6"/><path d="M13 13l3.4 3.4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+            <input id="modal-search-input" type="text" placeholder="筛选此分组..." autocomplete="off" />
+          </div>
+
+          <select id="modal-sort-select" class="glass-select" title="排序方式">
+            <option value="name">按名称</option>
+            <option value="mtime">按修改时间</option>
+            <option value="ext">按类型</option>
+          </select>
+
+          <button id="modal-view-toggle" class="glass-chip-btn" title="切换图标视图 / 列表视图">
+            <svg viewBox="0 0 20 20" fill="none"><path d="M4 5.5h12M4 10h12M4 14.5h12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+          </button>
+
+          <button id="modal-edit-box" class="glass-chip-btn hidden" title="编辑此自定义分类与项目">
+            <svg viewBox="0 0 20 20" fill="none"><path d="M13.6 3.9a1.8 1.8 0 0 1 2.5 2.5L7.6 14.9l-3.4.9.9-3.4 8.5-8.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
+          </button>
+
+          <button id="modal-delete-box" class="glass-chip-btn danger hidden" title="删除此自定义分组（不会删除桌面真实文件）">
+            <svg viewBox="0 0 20 20" fill="none"><path d="M5 6h10M8 6V4.5h4V6m-5.5 0 .6 9.5h5.8l.6-9.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+
+          <button id="modal-close-btn" class="modal-close-btn" title="收起回到磨砂框 (Esc)">
+            <svg viewBox="0 0 20 20" fill="none"><path d="M5.5 5.5l9 9M14.5 5.5l-9 9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <div id="modal-items-grid" class="modal-items-grid"></div>
+
+      <div class="modal-footer">
+        <span id="modal-open-hint">双击打开项目 · 右键可固定到 Dock 栏或定位源文件</span>
+        <span class="safe-tag">Esc 收起</span>
+      </div>
+    </section>
+  </div>
+
+  <!-- Frosted Glass Recycle Bin & Disk Cleanup Modal (matches Category Box style) -->
+  <div id="recycle-backdrop" class="expanded-backdrop hidden">
+    <section id="recycle-modal" class="expanded-modal recycle-modal interactive-surface" role="dialog" aria-modal="true" aria-label="回收站与磁盘文件清理">
+      <div class="modal-header">
+        <div class="modal-title-group">
+          <div class="box-icon-badge recycle-badge">
+            <svg viewBox="0 0 24 24" fill="none">
+              <path d="M5 7h14M9.5 7V5.2c0-.7.5-1.2 1.2-1.2h2.6c.7 0 1.2.5 1.2 1.2V7" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+              <path d="M6.8 7l.9 12.2c.1 1 .9 1.8 1.9 1.8h4.8c1 0 1.8-.8 1.9-1.8L17.2 7" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+              <path d="M10 11.2v5.8M14 11.2v5.8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+            </svg>
+          </div>
+          <div>
+            <div class="modal-title-row">
+              <h2>回收站 · 磁盘清理</h2>
+              <span id="recycle-selected-pill" class="count-pill">已选 0 项</span>
+            </div>
+            <p id="recycle-subtitle" class="modal-subtitle">单击勾选要清理的文件或文件夹 · 双击文件夹进入浏览 · 支持跨盘批量清理</p>
+          </div>
+        </div>
+
+        <div class="modal-controls">
+          <div class="modal-search-wrap">
+            <svg viewBox="0 0 20 20" fill="none"><circle cx="9" cy="9" r="5.2" stroke="currentColor" stroke-width="1.6"/><path d="M13 13l3.4 3.4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+            <input id="recycle-search-input" type="text" placeholder="筛选当前目录..." autocomplete="off" />
+          </div>
+
+          <button id="recycle-view-toggle" class="glass-chip-btn" title="切换图标视图 / 列表视图">
+            <svg viewBox="0 0 20 20" fill="none"><path d="M4 5.5h12M4 10h12M4 14.5h12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+          </button>
+
+          <button id="recycle-open-system-btn" class="recycle-sys-btn" title="打开 Windows 系统回收站查看已删除文件">
+            系统回收站
+          </button>
+
+          <button id="recycle-close-btn" class="modal-close-btn" title="关闭回收站清理窗口 (Esc)">
+            <svg viewBox="0 0 20 20" fill="none"><path d="M5.5 5.5l9 9M14.5 5.5l-9 9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- Drive & Quick Path Strip -->
+      <div class="recycle-drives-strip">
+        <div id="recycle-drives-list" class="recycle-drives-list"></div>
+        <div id="recycle-quick-list" class="recycle-quick-list"></div>
+      </div>
+
+      <!-- Breadcrumb & Batch Toolbar -->
+      <div class="recycle-nav-bar">
+        <button id="recycle-up-btn" class="recycle-up-btn" title="返回上一级目录" disabled>
+          <svg viewBox="0 0 20 20" fill="none"><path d="M12.5 5.5 8 10l4.5 4.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span>上一级</span>
+        </button>
+        <div id="recycle-breadcrumbs" class="recycle-breadcrumbs"></div>
+        <div class="recycle-nav-actions">
+          <button id="recycle-select-all-btn" class="recycle-mini-btn">全选本页</button>
+          <button id="recycle-clear-btn" class="recycle-mini-btn">清空已选</button>
+        </div>
+      </div>
+
+      <!-- Disk Directory Browser Grid -->
+      <div id="recycle-items-grid" class="modal-items-grid recycle-items-grid"></div>
+
+      <!-- Selected Queue Preview Chips -->
+      <div id="recycle-queue-bar" class="recycle-queue-bar hidden">
+        <span class="recycle-queue-title">待清理：</span>
+        <div id="recycle-queue-chips" class="recycle-queue-chips"></div>
+      </div>
+
+      <!-- Footer with Red Permanent Delete Checkbox & Confirm Button -->
+      <div class="modal-footer recycle-footer">
+        <div id="recycle-summary" class="recycle-summary">请选择磁盘中需要清理的文件或文件夹</div>
+        <div class="recycle-action-group">
+          <label id="recycle-perm-wrap" class="recycle-perm-label" title="勾选后将直接永久删除所选文件，不经过回收站且无法恢复">
+            <input id="recycle-perm-chk" type="checkbox" />
+            <span class="recycle-perm-text">永久清除</span>
+          </label>
+          <button id="recycle-confirm-btn" class="recycle-confirm-btn" disabled>确认丢入回收站</button>
+        </div>
+      </div>
+
+      <!-- Permanent Delete Secondary Safety Confirmation Overlay -->
+      <div id="recycle-perm-guard" class="recycle-perm-guard hidden">
+        <div class="recycle-perm-card">
+          <div class="recycle-perm-icon">!</div>
+          <h4>确认永久清除所选文件？</h4>
+          <p id="recycle-perm-guard-desc">即将永久删除选中的项目，删除后不会进入回收站且无法恢复。</p>
+          <div class="recycle-perm-guard-actions">
+            <button id="recycle-guard-cancel" class="glass-action-btn">取消</button>
+            <button id="recycle-guard-confirm" class="recycle-confirm-btn is-permanent">确认永久清除</button>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- Spotlight Global Search Overlay -->
+  <div id="spotlight-backdrop" class="overlay-backdrop hidden">
+    <div id="spotlight-dialog" class="spotlight-dialog interactive-surface">
+      <div class="spotlight-input-row">
+        <svg viewBox="0 0 24 24" fill="none"><circle cx="11" cy="11" r="6.5" stroke="currentColor" stroke-width="2"/><path d="M16 16l4.5 4.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        <input id="spotlight-input" type="text" placeholder="搜索所有桌面快捷方式、文件夹、文档..." autocomplete="off" />
+        <kbd>ESC</kbd>
+      </div>
+      <div id="spotlight-results" class="spotlight-results"></div>
+    </div>
+  </div>
+
+  <!-- Frosted Glass Settings Modal -->
+  <div id="settings-backdrop" class="overlay-backdrop hidden">
+    <div id="settings-dialog" class="settings-dialog interactive-surface">
+      <div class="settings-header">
+        <div>
+          <h3>桌面与 Dock</h3>
+          <p>拖动标题可摆放分组，点分组标题即可展开。</p>
+        </div>
+        <button id="settings-close-btn" class="modal-close-btn" title="关闭设置">
+          <svg viewBox="0 0 20 20" fill="none"><path d="M5.5 5.5l9 9M14.5 5.5l-9 9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        </button>
+      </div>
+
+      <div class="settings-body">
+        <div class="setting-section">
+          <div class="segmented-row">
+            <button id="btn-new-box" class="seg-btn">新建分组</button>
+            <button id="btn-layout-toggle" class="seg-btn">恢复自动排列</button>
+            <button id="btn-refresh" class="seg-btn">刷新文件</button>
+            <button id="btn-replay" class="seg-btn">重播归类动画</button>
+          </div>
+          <div class="toggle-list">
+            <label class="toggle-row">
+              <span>整理时暂时隐藏 Windows 原图标</span>
+              <input id="chk-hide-icons" type="checkbox" />
+            </label>
+            <label class="toggle-row">
+              <span>每次启动时播放桌面图标飞入归类动画</span>
+              <input id="chk-play-intro" type="checkbox" checked />
+            </label>
+          </div>
+        </div>
+        <div class="setting-section">
+          <h4>玻璃外观</h4>
+          <div class="segmented-row" id="setting-theme-group">
+            <button data-val="light-frost" class="seg-btn">浅色透明磨砂</button>
+            <button data-val="crystal-frost" class="seg-btn">雾蓝磨砂</button>
+            <button data-val="dark-frost" class="seg-btn">深灰磨砂</button>
+          </div>
+        </div>
+
+        <div class="setting-section">
+          <h4>玻璃底纹 · 仅用于分组内部</h4>
+          <div class="wallpaper-grid" id="setting-wallpaper-group">
+            <button data-val="system" class="wp-chip">跟随系统壁纸</button>
+            <button data-val="preset-sonoma" class="wp-chip wp-sonoma">Sonoma 暮色</button>
+            <button data-val="preset-sequoia" class="wp-chip wp-sequoia">Sequoia 苍穹</button>
+            <button data-val="preset-midnight" class="wp-chip wp-midnight">午夜极光</button>
+            <button data-val="preset-aurora" class="wp-chip wp-aurora">晨曦冰川</button>
+            <button data-val="transparent" class="wp-chip">纯透明</button>
+          </div>
+          <div class="setting-inline-actions">
+            <button id="btn-pick-wallpaper" class="glass-action-btn">选取本地图片</button>
+          </div>
+        </div>
+
+        <div class="setting-section two-col">
+          <label class="slider-field">
+            <div class="field-top"><span>磨砂模糊强度</span><strong id="val-blur">28px</strong></div>
+            <input id="input-blur" type="range" min="12" max="48" step="2" value="28" />
+          </label>
+          <label class="slider-field">
+            <div class="field-top"><span>玻璃材质浓度</span><strong id="val-opacity">24%</strong></div>
+            <input id="input-opacity" type="range" min="10" max="50" step="2" value="24" />
+          </label>
+        </div>
+
+        <div class="setting-section">
+          <h4>苹果风格 Dock 栏</h4>
+          <div class="two-col">
+            <label class="slider-field">
+              <div class="field-top"><span>Dock 图标大小</span><strong id="val-dock-size">52px</strong></div>
+              <input id="input-dock-size" type="range" min="40" max="66" step="2" value="52" />
+            </label>
+            <label class="slider-field">
+              <div class="field-top"><span>悬停放大倍率</span><strong id="val-dock-mag">1.55x</strong></div>
+              <input id="input-dock-mag" type="range" min="1.0" max="1.85" step="0.05" value="1.55" />
+            </label>
+          </div>
+          <div class="segmented-row" id="setting-dock-pos" style="margin-top: 12px;">
+            <button data-val="above-taskbar" class="seg-btn">任务栏上方</button>
+            <button data-val="screen-bottom" class="seg-btn">屏幕底部（任务栏自动隐藏时）</button>
+          </div>
+          <div class="toggle-list">
+            <label class="toggle-row">
+              <span>显示 Dock 栏</span>
+              <input id="chk-dock-visible" type="checkbox" checked />
+            </label>
+            <label class="toggle-row">
+              <span>同步 Windows 任务栏已打开的应用到 Dock 栏</span>
+              <input id="chk-dock-sync-taskbar" type="checkbox" checked />
+            </label>
+            <label class="toggle-row">
+              <span>Dock 自动隐藏（鼠标移至底部呼出）</span>
+              <input id="chk-dock-autohide" type="checkbox" />
+            </label>
+          </div>
+          <div class="setting-inline-actions">
+            <button id="btn-import-taskbar-pins" class="glass-action-btn">一键同步 Windows 任务栏已固定应用</button>
+          </div>
+        </div>
+
+        <div class="setting-section">
+          <h4>桌面音乐声波（随系统声音实时起伏）</h4>
+          <div class="toggle-list" style="margin-top: 0; margin-bottom: 10px;">
+            <label class="toggle-row">
+              <span>显示对称流体声波 / 细柱</span>
+              <input id="chk-wave-enabled" type="checkbox" checked />
+            </label>
+          </div>
+          <div class="segmented-row" id="setting-wave-style">
+            <button data-val="hybrid" class="seg-btn">流体 + 细柱融合</button>
+            <button data-val="fluid" class="seg-btn">对称流体声波</button>
+            <button data-val="bars" class="seg-btn">细腻对称细柱</button>
+          </div>
+          <div class="segmented-row" id="setting-wave-frame" style="margin-top: 8px;">
+            <button data-val="frameless" class="seg-btn">纯净无框悬浮</button>
+            <button data-val="glass" class="seg-btn">浅色透明玻璃底</button>
+          </div>
+          <div class="two-col" style="margin-top: 10px; align-items: center;">
+            <label class="slider-field">
+              <div class="field-top"><span>起伏灵敏度</span><strong id="val-wave-sens">1.15x</strong></div>
+              <input id="input-wave-sens" type="range" min="0.5" max="2.2" step="0.05" value="1.15" />
+            </label>
+            <button id="btn-wave-reset-pos" class="glass-action-btn" style="height: 44px;">重置声波到中下方</button>
+          </div>
+        </div>
+
+        <div class="setting-section">
+          <h4>桌面交互与系统安全</h4>
+          <div class="toggle-list">
+            <label class="toggle-row">
+              <span>合并公共桌面（关闭后保留 Windows 原图标）</span>
+              <input id="chk-public-desktop" type="checkbox" checked />
+            </label>
+            <label class="toggle-row">
+              <span>单击直接打开桌面项目（关闭则需双击）</span>
+              <input id="chk-single-click" type="checkbox" />
+            </label>
+            <label class="toggle-row">
+              <span>打开应用后隐藏分组</span>
+              <input id="chk-hide-on-launch" type="checkbox" />
+            </label>
+          </div>
+
+          <div class="safety-banner">
+            分组只引用原文件。按 <code>Ctrl+Shift+Space</code> 切换原桌面，按 <code>Ctrl+Alt+Q</code> 退出。也可右键系统托盘图标操作。
+          </div>
+          <div class="setting-inline-actions" style="justify-content: flex-end; margin-top: 12px;">
+            <button id="btn-quit-app" class="glass-action-btn danger">安全退出 GlassDesk</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Create / Edit Custom Category Modal -->
+  <div id="newbox-backdrop" class="overlay-backdrop hidden">
+    <div class="mini-dialog interactive-surface">
+      <div class="mini-header">
+        <div>
+          <h3 id="newbox-dialog-title">新建自定义分类栏</h3>
+          <p class="mini-desc">像默认分类一样显示在桌面上，只做只读收纳，不会移动或删除原文件。</p>
+        </div>
+        <button id="newbox-close-x" class="modal-close-btn" title="关闭">
+          <svg viewBox="0 0 20 20" fill="none"><path d="M5.5 5.5l9 9M14.5 5.5l-9 9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        </button>
+      </div>
+
+      <div class="mini-scroll-body">
+        <div>
+          <label class="creator-label" for="newbox-name-input">分类栏名称</label>
+          <input id="newbox-name-input" class="glass-input" type="text" placeholder="例如：常用工具、工作资料、我的游戏..." maxlength="20" />
+          <div class="quick-presets" id="newbox-presets">
+            <button type="button" class="preset-pill" data-name="常用工具" data-icon="bolt" data-color="#4F8BFF">⚡ 常用工具</button>
+            <button type="button" class="preset-pill" data-name="工作项目" data-icon="briefcase" data-color="#34C759">💼 工作项目</button>
+            <button type="button" class="preset-pill" data-name="我的游戏" data-icon="game" data-color="#AF52DE">🎮 我的游戏</button>
+            <button type="button" class="preset-pill" data-name="学习笔记" data-icon="doc" data-color="#FF9F0A">📄 学习笔记</button>
+            <button type="button" class="preset-pill" data-name="设计素材" data-icon="palette" data-color="#FF375F">🎨 设计素材</button>
+          </div>
+        </div>
+
+        <div class="creator-row">
+          <div>
+            <span class="creator-label">分类图标</span>
+            <div class="icon-picker-row" id="newbox-icons"></div>
+          </div>
+          <div>
+            <span class="creator-label">玻璃微光色</span>
+            <div class="color-dots" id="newbox-colors">
+              <button type="button" data-color="#4F8BFF" class="color-dot active" style="background:#4F8BFF"></button>
+              <button type="button" data-color="#FF9F0A" class="color-dot" style="background:#FF9F0A"></button>
+              <button type="button" data-color="#34C759" class="color-dot" style="background:#34C759"></button>
+              <button type="button" data-color="#AF52DE" class="color-dot" style="background:#AF52DE"></button>
+              <button type="button" data-color="#FF375F" class="color-dot" style="background:#FF375F"></button>
+              <button type="button" data-color="#38BDF8" class="color-dot" style="background:#38BDF8"></button>
+            </div>
+          </div>
+        </div>
+
+        <div>
+          <span class="creator-label">勾选桌面项目放入此分类栏（也可创建后直接拖入或右键加入）</span>
+          <div class="picker-box">
+            <div class="picker-top">
+              <input id="newbox-item-filter" type="text" placeholder="搜索桌面文件、文件夹或快捷方式..." autocomplete="off" />
+              <span id="newbox-selected-count" class="picker-count">已选 0 项</span>
+              <button type="button" id="newbox-clear-selection" class="picker-clear-btn">清空</button>
+            </div>
+            <div id="newbox-item-list" class="picker-list"></div>
+          </div>
+        </div>
+
+        <details class="rules-details" id="newbox-rules-details">
+          <summary>可选：智能自动归类规则（按后缀或名称关键词自动收录）</summary>
+          <div class="rules-grid">
+            <div>
+              <span class="creator-label">文件扩展名（逗号分隔）</span>
+              <input id="newbox-exts-input" type="text" placeholder="如：.pdf, .docx, .psd" />
+            </div>
+            <div>
+              <span class="creator-label">名称关键词（逗号分隔）</span>
+              <input id="newbox-keywords-input" type="text" placeholder="如：微信, 会议, 项目" />
+            </div>
+          </div>
+        </details>
+
+        <label class="toggle-row">
+          <span>独立归类（收入此分类栏的项目不在默认分类中重复显示）</span>
+          <input id="newbox-exclusive" type="checkbox" checked />
+        </label>
+      </div>
+
+      <div class="mini-actions">
+        <button id="newbox-cancel" class="glass-action-btn">取消</button>
+        <button id="newbox-confirm" class="glass-action-btn primary">创建分类栏</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Frosted Right-Click Context Menu -->
+  <div id="context-menu" class="context-menu interactive-surface hidden"></div>
+
+  <!-- Toast Feedback -->
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="./shelves.js"></script>
+  <script src="./audioWave.js"></script>
+  <script src="./recycleModal.js"></script>
+  <script src="./desktop.js"></script>
+</body>
+</html>

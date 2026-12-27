@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light-frost">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' glass-asset: data:; style-src 'self' 'unsafe-inline'; img-src 'self' glass-asset: data:;" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GlassDesk Dock</title>
+  <link rel="stylesheet" href="../shared/glass-theme.css" />
+  <link rel="stylesheet" href="./dock.css" />
+</head>
+<body>
+  <div id="dock-wrapper">
+    <nav id="dock-pill" aria-label="GlassDesk Dock">
+      <div id="dock-surface" aria-hidden="true"></div>
+      <button id="prev" class="pager" aria-label="上一页" hidden>‹</button>
+      <div id="dock-apps-group"></div>
+      <button id="next" class="pager" aria-label="下一页" hidden>›</button>
+      <div id="open-sep" class="dock-separator" aria-hidden="true" hidden></div>
+      <div id="dock-open-group"></div>
+      <div id="util-sep" class="dock-separator" aria-hidden="true"></div>
+      <div id="dock-utils-group"></div>
+    </nav>
+  </div>
+  <div id="dock-tooltip" role="tooltip"></div>
+  <div id="dock-window-picker" class="dock-window-picker" role="dialog" aria-label="选择应用窗口" hidden></div>
+  <div id="dock-context-menu" role="menu" hidden></div>
+  <script src="./dock.js"></script>
+</body>
+</html>

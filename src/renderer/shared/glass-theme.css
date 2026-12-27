@@ -1,0 +1,121 @@
+:root {
+  --font-sans: "SF Pro Display", "SF Pro Text", "PingFang SC", "Microsoft YaHei UI", "Segoe UI Variable Display", "Segoe UI", system-ui, -apple-system, sans-serif;
+
+  /* Dynamic Glass Controls (synced from config) */
+  --glass-blur: 28px;
+  --glass-opacity: 0.24;
+
+  /* Default: Crystal Frost (VisionOS / macOS Translucent Frost) */
+  --glass-bg: rgba(255, 255, 255, var(--glass-opacity));
+  --glass-bg-strong: rgba(24, 30, 44, 0.56);
+  --glass-bg-hover: rgba(255, 255, 255, calc(var(--glass-opacity) + 0.08));
+  --glass-modal-bg: rgba(28, 36, 58, 0.50);
+  --glass-dock-bg: rgba(255, 255, 255, 0.24);
+  --glass-dock-inner: rgba(255, 255, 255, 0.45);
+  --glass-border: rgba(255, 255, 255, 0.34);
+  --glass-border-strong: rgba(255, 255, 255, 0.52);
+  --glass-inset-light: rgba(255, 255, 255, 0.48);
+  --glass-shadow: 0 22px 54px rgba(6, 12, 28, 0.28), 0 4px 14px rgba(6, 12, 28, 0.14);
+  --glass-shadow-hover: 0 28px 68px rgba(6, 12, 28, 0.36), 0 8px 20px rgba(6, 12, 28, 0.18);
+
+  --text-primary: rgba(255, 255, 255, 0.96);
+  --text-secondary: rgba(255, 255, 255, 0.74);
+  --text-muted: rgba(255, 255, 255, 0.54);
+  --text-shadow: 0 1px 4px rgba(0, 0, 0, 0.34);
+  --tile-bg: rgba(255, 255, 255, 0.12);
+  --tile-bg-hover: rgba(255, 255, 255, 0.24);
+  --input-bg: rgba(255, 255, 255, 0.14);
+  --menu-bg: rgba(26, 32, 48, 0.78);
+  --divider-color: rgba(255, 255, 255, 0.22);
+  --accent: #5AA2FF;
+}
+
+[data-theme="light-frost"] {
+  --glass-bg: rgba(232, 238, 246, calc(0.18 + var(--glass-opacity) * 0.48));
+  --glass-bg-strong: rgba(234, 240, 248, 0.54);
+  --glass-bg-hover: rgba(242, 246, 252, calc(0.24 + var(--glass-opacity) * 0.54));
+  --glass-modal-bg: rgba(236, 242, 250, 0.56);
+  --glass-dock-bg: rgba(234, 240, 248, 0.42);
+  --glass-dock-inner: rgba(255, 255, 255, 0.68);
+  --glass-border: rgba(242, 247, 255, 0.48);
+  --glass-border-strong: rgba(255, 255, 255, 0.66);
+  --glass-inset-light: rgba(255, 255, 255, 0.54);
+  --glass-shadow: 0 18px 46px rgba(15, 28, 54, 0.16), 0 3px 10px rgba(15, 28, 54, 0.09);
+  --glass-shadow-hover: 0 24px 58px rgba(15, 28, 54, 0.22), 0 6px 16px rgba(15, 28, 54, 0.11);
+
+  --text-primary: rgba(15, 25, 42, 0.94);
+  --text-secondary: rgba(30, 45, 68, 0.78);
+  --text-muted: rgba(54, 71, 96, 0.66);
+  --text-shadow: 0 1px 2px rgba(255, 255, 255, 0.46);
+  --tile-bg: rgba(255, 255, 255, 0.26);
+  --tile-bg-hover: rgba(255, 255, 255, 0.46);
+  --input-bg: rgba(255, 255, 255, 0.36);
+  --menu-bg: rgba(236, 242, 250, 0.86);
+  --divider-color: rgba(15, 28, 54, 0.11);
+  --accent: #007AFF;
+}
+
+[data-theme="dark-frost"] {
+  --glass-bg: rgba(18, 22, 34, calc(var(--glass-opacity) + 0.30));
+  --glass-bg-strong: rgba(16, 20, 32, 0.72);
+  --glass-bg-hover: rgba(28, 34, 52, calc(var(--glass-opacity) + 0.36));
+  --glass-modal-bg: rgba(16, 20, 32, 0.72);
+  --glass-dock-bg: rgba(22, 26, 38, 0.58);
+  --glass-dock-inner: rgba(255, 255, 255, 0.22);
+  --glass-border: rgba(255, 255, 255, 0.18);
+  --glass-border-strong: rgba(255, 255, 255, 0.30);
+  --glass-inset-light: rgba(255, 255, 255, 0.22);
+  --glass-shadow: 0 24px 60px rgba(0, 0, 0, 0.46), 0 6px 18px rgba(0, 0, 0, 0.28);
+  --glass-shadow-hover: 0 32px 76px rgba(0, 0, 0, 0.56), 0 10px 24px rgba(0, 0, 0, 0.34);
+
+  --text-primary: rgba(248, 250, 252, 0.96);
+  --text-secondary: rgba(226, 232, 240, 0.72);
+  --text-muted: rgba(148, 163, 184, 0.68);
+  --text-shadow: 0 1px 3px rgba(0, 0, 0, 0.42);
+  --tile-bg: rgba(255, 255, 255, 0.08);
+  --tile-bg-hover: rgba(255, 255, 255, 0.17);
+  --input-bg: rgba(255, 255, 255, 0.09);
+  --menu-bg: rgba(20, 24, 36, 0.88);
+  --divider-color: rgba(255, 255, 255, 0.14);
+  --accent: #38BDF8;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+html, body {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+/* Custom sleek macOS scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.26);
+  border-radius: 999px;
+}
+
+[data-theme="light-frost"] ::-webkit-scrollbar-thumb {
+  background: rgba(15, 23, 42, 0.22);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.42);
+}
