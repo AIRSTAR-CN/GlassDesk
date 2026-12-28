@@ -59,14 +59,16 @@ function groupWindowsByApp(windows) {
 
 /**
  * Read ALL Windows 11 Taskbar pinned apps (read-only):
- * Uses TaskbarSyncV12.exe --taskbar-pins to parse Taskband\Favorites PIDLs + User Pinned\TaskBar
- * + ImplicitAppShortcuts (capturing classic .lnk, Wallpaper Engine, Outlook, 截图工具, ChatGPT, etc.!).
+ * Uses GlassDeskNative.exe --taskbar-pins (falling back to TaskbarSyncV12.exe) to parse
+ * Taskband\Favorites PIDLs + User Pinned\TaskBar + ImplicitAppShortcuts.
  */
 function readWindowsTaskbarPinnedApps(electronShell, projectRoot) {
   const results = [];
   const seenPaths = new Set();
 
-  const exePath = projectRoot ? path.join(projectRoot, 'native', 'TaskbarSyncV12.exe') : '';
+  const unifiedExe = projectRoot ? path.join(projectRoot, 'native', 'GlassDeskNative.exe') : '';
+  const legacyExe = projectRoot ? path.join(projectRoot, 'native', 'TaskbarSyncV12.exe') : '';
+  const exePath = (unifiedExe && fs.existsSync(unifiedExe)) ? unifiedExe : legacyExe;
   if (exePath && fs.existsSync(exePath)) {
     try {
       const rawOut = execFileSync(exePath, ['--taskbar-pins'], {
@@ -169,8 +171,9 @@ function readWindowsTaskbarPinnedApps(electronShell, projectRoot) {
 }
 
 class TaskbarService {
-  constructor(projectRoot, iconCacheDir, onUpdate, onBinUpdate, onExternalMinimize, onPreSnap, onMinimizeRequest) {
+  constructor(projectRoot, iconCacheDir, onUpdate, onBinUpdate, onExternalMinimize, onPreSnap, onMinimizeRequest, nativeHost = null) {
     this.exePath = path.join(projectRoot, 'native', 'TaskbarSyncV12.exe');
+    this.nativeHost = nativeHost && nativeHost.isAvailable() ? nativeHost : null;
     this.iconCacheDir = iconCacheDir;
     this.onUpdate = onUpdate;
     this.onBinUpdate = onBinUpdate;
@@ -180,6 +183,8 @@ class TaskbarService {
     this.child = null;
     this.running = false;
     this.restartTimer = null;
+    this.hostUnsub = null;
+    this.hostRestartUnsub = null;
     this.latestGroups = [];
     this.stableAppOrder = [];
     this.stableHwndOrder = [];
@@ -247,8 +252,74 @@ class TaskbarService {
     this.latestGroups = [...this.latestGroups].sort((a, b) => (rank.get(a.key) ?? 0) - (rank.get(b.key) ?? 0));
   }
 
+  _handleLine(line) {
+    if (line.startsWith('WIN\t')) {
+      try {
+        const raw = JSON.parse(line.slice(4));
+        this.hasMaximizedForeground = Array.isArray(raw) && raw.some((w) => w && !w.isMinimized && w.isActive && w.isMaximized);
+        this.latestGroups = this._stabilizeOrder(groupWindowsByApp(raw));
+        this.onUpdate?.(this.latestGroups);
+      } catch {}
+    } else if (line.startsWith('BIN\t')) {
+      const parsed = parseInt(line.slice(4), 10);
+      if (!Number.isNaN(parsed) && parsed >= 0) {
+        const prev = this.recycleBinCount;
+        const initialized = this.hasBinInit;
+        this.recycleBinCount = parsed;
+        this.hasBinInit = true;
+        this.onBinUpdate?.(parsed, prev, initialized);
+      }
+    } else if (line.startsWith('PRESNAP\t')) {
+      try {
+        const evt = JSON.parse(line.slice(8));
+        if (evt && evt.hwnd && evt.snapDataUrl) this.onPreSnap?.(evt);
+      } catch {}
+    } else if (line.startsWith('MINIMIZE_REQ\t')) {
+      try {
+        const evt = JSON.parse(line.slice(13));
+        if (evt && evt.hwnd) this.onMinimizeRequest?.(evt);
+      } catch {}
+    } else if (line.startsWith('MINIMIZED\t')) {
+      try {
+        const evt = JSON.parse(line.slice(10));
+        if (evt && evt.hwnd) this.onExternalMinimize?.(evt);
+      } catch {}
+    } else if (line.startsWith('SNAPWIN\t')) {
+      const firstTab = line.indexOf('\t');
+      const secondTab = line.indexOf('\t', firstTab + 1);
+      if (secondTab > firstTab) {
+        const reqId = line.slice(firstTab + 1, secondTab);
+        const resolver = this.pendingSnaps.get(reqId);
+        if (resolver) {
+          this.pendingSnaps.delete(reqId);
+          try {
+            resolver(JSON.parse(line.slice(secondTab + 1)));
+          } catch {
+            resolver({ ok: false });
+          }
+        }
+      }
+    }
+  }
+
   start() {
-    if (this.running || !fs.existsSync(this.exePath)) return;
+    if (this.running) return;
+    if (this.nativeHost) {
+      this.running = true;
+      if (!this.hostUnsub) {
+        this.hostUnsub = this.nativeHost.on('TS', (line) => {
+          if (this.running) this._handleLine(line);
+        });
+      }
+      if (!this.hostRestartUnsub) {
+        this.hostRestartUnsub = this.nativeHost.onRestart(() => {
+          if (this.running) this.nativeHost.send('TS', 'start');
+        });
+      }
+      this.nativeHost.send('TS', 'start');
+      return;
+    }
+    if (!fs.existsSync(this.exePath)) return;
     this.running = true;
     this._spawn();
   }
@@ -272,53 +343,7 @@ class TaskbarService {
         while ((idx = buf.indexOf('\n')) !== -1) {
           const line = buf.slice(0, idx).trim();
           buf = buf.slice(idx + 1);
-          if (line.startsWith('WIN\t')) {
-            try {
-              const raw = JSON.parse(line.slice(4));
-              this.hasMaximizedForeground = Array.isArray(raw) && raw.some((w) => w && !w.isMinimized && w.isActive && w.isMaximized);
-              this.latestGroups = this._stabilizeOrder(groupWindowsByApp(raw));
-              this.onUpdate?.(this.latestGroups);
-            } catch {}
-          } else if (line.startsWith('BIN\t')) {
-            const parsed = parseInt(line.slice(4), 10);
-            if (!Number.isNaN(parsed) && parsed >= 0) {
-              const prev = this.recycleBinCount;
-              const initialized = this.hasBinInit;
-              this.recycleBinCount = parsed;
-              this.hasBinInit = true;
-              this.onBinUpdate?.(parsed, prev, initialized);
-            }
-          } else if (line.startsWith('PRESNAP\t')) {
-            try {
-              const evt = JSON.parse(line.slice(8));
-              if (evt && evt.hwnd && evt.snapDataUrl) this.onPreSnap?.(evt);
-            } catch {}
-          } else if (line.startsWith('MINIMIZE_REQ\t')) {
-            try {
-              const evt = JSON.parse(line.slice(13));
-              if (evt && evt.hwnd) this.onMinimizeRequest?.(evt);
-            } catch {}
-          } else if (line.startsWith('MINIMIZED\t')) {
-            try {
-              const evt = JSON.parse(line.slice(10));
-              if (evt && evt.hwnd) this.onExternalMinimize?.(evt);
-            } catch {}
-          } else if (line.startsWith('SNAPWIN\t')) {
-            const firstTab = line.indexOf('\t');
-            const secondTab = line.indexOf('\t', firstTab + 1);
-            if (secondTab > firstTab) {
-              const reqId = line.slice(firstTab + 1, secondTab);
-              const resolver = this.pendingSnaps.get(reqId);
-              if (resolver) {
-                this.pendingSnaps.delete(reqId);
-                try {
-                  resolver(JSON.parse(line.slice(secondTab + 1)));
-                } catch {
-                  resolver({ ok: false });
-                }
-              }
-            }
-          }
+          this._handleLine(line);
         }
       });
 
@@ -335,6 +360,10 @@ class TaskbarService {
   }
 
   _send(cmd) {
+    if (this.nativeHost) {
+      this.nativeHost.send('TS', cmd);
+      return;
+    }
     if (this.child && this.child.stdin.writable) {
       this.child.stdin.write(cmd + '\n');
     }
@@ -358,7 +387,8 @@ class TaskbarService {
 
   inspectAndCaptureWindow(hwnd, outPath = '') {
     return new Promise((resolve) => {
-      if (!hwnd || !this.child || !this.child.stdin.writable) return resolve({ ok: false });
+      const writable = this.nativeHost ? this.nativeHost.isWritable() : Boolean(this.child && this.child.stdin.writable);
+      if (!hwnd || !writable) return resolve({ ok: false });
       const reqId = String(++this.snapSeq);
       const timer = setTimeout(() => {
         if (this.pendingSnaps.delete(reqId)) resolve({ ok: false });
@@ -396,10 +426,14 @@ class TaskbarService {
     clearTimeout(this.restartTimer);
     this.latestGroups = [];
     this.hasMaximizedForeground = false;
+    if (this.nativeHost) {
+      this.nativeHost.send('TS', 'stop');
+      return;
+    }
     if (this.child) {
       const proc = this.child;
       this.child = null;
-      // Graceful exit so TaskbarSyncV8 runs finally { RestoreAllManagedTransitions(); }
+      // Graceful exit so TaskbarSync runs finally { RestoreAllManagedTransitions(); }
       // before terminating (never synchronously TerminateProcess before DWM restore completes).
       const killTimer = setTimeout(() => {
         try { proc.kill(); } catch {}

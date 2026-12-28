@@ -751,6 +751,120 @@ internal static class MediaSessionHelper
         SendHardwareMediaKey(vk);
     }
 
+    private static volatile bool activeFlag = true;
+    private static volatile bool embeddedStarted = false;
+    private static readonly AutoResetEvent embeddedWake = new AutoResetEvent(false);
+    private static readonly ManualResetEvent activeEvent = new ManualResetEvent(true);
+    private static Action<string> emitLine = null;
+
+    internal static void StartEmbedded(string coverDir, Action<string> emit)
+    {
+        if (embeddedStarted) return;
+        embeddedStarted = true;
+        stopRequested = false;
+        activeFlag = false;
+        activeEvent.Reset();
+        if (!string.IsNullOrEmpty(coverDir)) coverCacheDir = coverDir;
+        emitLine = emit;
+        var t = new Thread(() => RunEmbeddedLoop()) { IsBackground = true };
+        t.SetApartmentState(ApartmentState.MTA);
+        t.Start();
+    }
+
+    internal static void SetActive(bool active)
+    {
+        activeFlag = active;
+        if (active)
+        {
+            activeEvent.Set();
+            embeddedWake.Set();
+        }
+        else
+        {
+            activeEvent.Reset();
+            embeddedWake.Set();
+        }
+    }
+
+    internal static void HandleCommand(string line)
+    {
+        if (string.IsNullOrEmpty(line)) return;
+        string cmd = line.Trim().ToLowerInvariant();
+        if (cmd == "start") { SetActive(true); return; }
+        if (cmd == "stop") { SetActive(false); return; }
+        if (cmd == "toggle" || cmd == "next" || cmd == "prev")
+        {
+            RunControlCommand(cmd);
+            embeddedWake.Set();
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                Thread.Sleep(220);
+                try { embeddedWake.Set(); } catch { }
+            });
+            return;
+        }
+        if (cmd == "refresh")
+        {
+            embeddedWake.Set();
+        }
+    }
+
+    internal static void ShutdownEmbedded()
+    {
+        stopRequested = true;
+        activeFlag = false;
+        activeEvent.Set();
+        embeddedWake.Set();
+    }
+
+    private static void RunEmbeddedLoop()
+    {
+        var serializer = new JavaScriptSerializer { MaxJsonLength = 2 * 1024 * 1024 };
+        GlobalSystemMediaTransportControlsSessionManager mgr = null;
+        string lastSignature = "";
+        int lastEmitTick = 0;
+
+        while (!stopRequested)
+        {
+            if (!activeFlag)
+            {
+                lastSignature = "";
+                activeEvent.WaitOne(1000);
+                continue;
+            }
+            if (mgr == null)
+            {
+                try { mgr = AwaitOp(GlobalSystemMediaTransportControlsSessionManager.RequestAsync(), 3000); }
+                catch { }
+            }
+            int waitMs = 1500;
+            try
+            {
+                var payload = ReadCurrentState(mgr);
+                long position = payload.status == "Playing" ? payload.positionMs / 300 : payload.positionMs;
+                string sig = string.Format("{0}|{1}|{2}|{3}|{4}|{5}|{6}|{7}|{8}",
+                    payload.hasSession, payload.appId, payload.title, payload.artist,
+                    payload.status, payload.durationMs, payload.coverPath, position, payload.progressRatio);
+                int nowTick = Environment.TickCount;
+                bool playingTick = payload.hasSession && payload.status == "Playing" && unchecked(nowTick - lastEmitTick) >= 1200;
+                if (sig != lastSignature || playingTick)
+                {
+                    lastSignature = sig;
+                    lastEmitTick = nowTick;
+                    var fn = emitLine;
+                    string outLine = "MEDIA\t" + serializer.Serialize(payload);
+                    if (fn != null) fn(outLine);
+                    else { Console.WriteLine(outLine); Console.Out.Flush(); }
+                }
+                if (payload.hasSession && payload.status == "Playing") waitMs = 360;
+                else if (payload.hasSession) waitMs = 950;
+                else waitMs = 1800;
+            }
+            catch { waitMs = 1200; }
+            embeddedWake.WaitOne(waitMs);
+        }
+    }
+
     [MTAThread]
     private static int Main(string[] args)
     {

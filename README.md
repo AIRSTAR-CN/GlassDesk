@@ -24,7 +24,7 @@
 | **🌊 对称流体声波 / 细腻细柱** | 通过 Windows 原生 WASAPI Loopback 只读监听系统播放音频并做实时 FFT 频谱分析，桌面中下方随音乐节奏对称起伏；支持**流体 + 细柱融合 / 对称流体声波 / 细腻对称细柱**三种样式、无框或玻璃底切换、自由拖动位置与灵敏度调节，静音自动休眠零占用。 |
 | **💿 半圆逆时针磨砂歌词转盘** | 通过 Windows 11 原生 GSMTC 优先适配网易云音乐（同时兼容主流播放器）获取歌名、歌手、高清封面与进度，自动匹配并缓存 `.lrc` 时间轴歌词，暂停时歌词立即同步暂停、超长歌词缓慢平滑左移完整展示；右侧圆形唱片支持切换**歌曲原图 / 无色透明玻璃 / 原图去色**，左侧歌词沿半圆轨迹**逆时针转动**，采用可自由换色的磨砂透明玻璃字体，悬停唱片可直接控制**上一曲 / 暂停播放 / 下一曲**。 |
 | **🌪️ 磨砂回收站磁盘清理 & 吸尘器动画** | 点击 Dock 回收站以磨砂玻璃面板浏览本机多块磁盘文件与文件夹，支持跨盘批量勾选与标红**「永久清除」**开关（带系统关键路径保护与二次防误删确认）；确认后触发全屏**吸尘器清理动画**——回收站放大聚光、顶部避开分类框横向顺序浮现对应磁盘、使用原文件高清图标从磁盘剥离并吸入回收站。 |
-| **🛡️ 系统安全与崩溃自愈** | 全程用户态运行，不修改 Windows 注册表、不注入/替换 `explorer.exe`；独立看门狗进程 `DesktopSessionV4` 实时监控进程与心跳，退出或异常无响应时自动恢复 Windows 原桌面图标。 |
+| **🛡️ 系统安全与低占用架构** | 全程用户态运行，不修改 Windows 注册表、不注入/替换 `explorer.exe`；单进程统一原生托管 `GlassDeskNative`（集成看门狗、任务栏事件钩子、WASAPI 音频与 GSMTC 媒体会话），最大化窗口遮挡桌面时自动休眠声波/歌词/动画并释放显存，退出或异常无响应时自动恢复原桌面图标与系统动画。 |
 
 ## 🏗️ 系统架构
 
@@ -38,22 +38,16 @@ flowchart LR
   end
 
   subgraph Native["零外部依赖 Windows 原生助手 (.NET Framework 4.8)"]
-    DS["DesktopSessionV4\n安全隐显原图标 · HWND_BOTTOM · 截屏"]
-    TS["TaskbarSyncV12\n窗口枚举 · 任务栏固定同步 · DWM 屏蔽/还原 · 无闪预拦截 · 回收站"]
-    IE["IconExtractor\nIShellItemImageFactory 128px 图标"]
-    AC["AudioCapture\nWASAPI Loopback 24 段 FFT"]
-    MS["MediaSessionV2\nGSMTC + 网易云三层切歌控制 · 封面校验"]
-    DP["DesktopPositions\nUI Automation 初始坐标采集"]
+    GN["GlassDeskNative（统一单进程托管）\n桌面图标看门狗 · 事件驱动任务栏/DWM/无闪拦截 · 按需启停 WASAPI FFT & GSMTC"]
+    IE["IconExtractor（按需短生命周期）\nIShellItemImageFactory 128px 图标"]
+    DP["DesktopPositions（启动一次性）\nUI Automation 初始坐标采集"]
   end
 
   Main <--> Desktop
   Main <--> Dock
   Main <--> FX
-  Main <--> DS
-  Main <--> TS
+  Main <--> GN
   Main <--> IE
-  Main <--> AC
-  Main <--> MS
   Main <--> DP
 ```
 

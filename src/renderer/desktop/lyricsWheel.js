@@ -54,6 +54,7 @@ const LyricsWheel = (() => {
     let rafId = 0;
     let lastNow = 0;
     let dragging = false;
+    let occluded = false;
 
     function place() {
       container.style.width = WIDGET_W + 'px';
@@ -365,9 +366,22 @@ const LyricsWheel = (() => {
     }
 
     function ensureRunning() {
-      if (!rafId && cfg.enabled && media.hasSession && media.status === 'Playing') {
+      if (!rafId && cfg.enabled && !occluded && media.hasSession && media.status === 'Playing') {
         lastNow = performance.now();
         rafId = requestAnimationFrame(tick);
+      }
+    }
+
+    function setOccluded(next) {
+      const flag = Boolean(next);
+      if (flag === occluded) return;
+      occluded = flag;
+      container.classList.toggle('is-occluded', occluded);
+      if (occluded) {
+        stopLoop();
+      } else if (cfg.enabled) {
+        renderOrbitFrame(0);
+        ensureRunning();
       }
     }
 
@@ -380,7 +394,7 @@ const LyricsWheel = (() => {
 
     function tick(now) {
       rafId = 0;
-      if (!cfg.enabled) return;
+      if (!cfg.enabled || occluded) return;
       const dt = Math.min(50, Math.max(4, now - lastNow));
       lastNow = now;
       const keepGoing = renderOrbitFrame(dt);
@@ -504,6 +518,7 @@ const LyricsWheel = (() => {
       applyConfig,
       setMediaState,
       place,
+      setOccluded,
       injectDemo,
       isDragging: () => dragging,
     };

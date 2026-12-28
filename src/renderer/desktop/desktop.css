@@ -129,6 +129,15 @@ button { font: inherit; }
   will-change: transform;
   pointer-events: none;
 }
+/* Pre-blurred 1/4-res cached wallpaper eliminates live multi-box fullscreen GPU Gaussian blur layers */
+body.has-preblurred-wp .sample {
+  filter: none !important;
+  will-change: auto;
+}
+/* When wallpaper sampling is inactive (transparent / live wallpaper), skip creating empty compositor layers */
+body.no-sample-layer .sample {
+  display: none !important;
+}
 .glass-box::before, .glass-box::after {
   content: '';
   position: absolute;
@@ -2172,6 +2181,10 @@ body.modal-open #lyrics-wheel-widget {
 
 .lw-disc-wrap.is-playing .lw-disc-rotor {
   animation-play-state: running;
+}
+
+.lyrics-wheel-widget.is-occluded .lw-disc-rotor {
+  animation-play-state: paused !important;
 }
 
 @keyframes lwVinylSpin {

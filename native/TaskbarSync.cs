@@ -50,6 +50,8 @@ internal static class TaskbarSync
     private const uint EVENT_SYSTEM_FOREGROUND = 0x0003;
     private const uint EVENT_SYSTEM_MINIMIZESTART = 0x0016;
     private const uint EVENT_SYSTEM_MINIMIZEEND = 0x0017;
+    private const uint EVENT_OBJECT_SHOW = 0x8002;
+    private const uint EVENT_OBJECT_HIDE = 0x8003;
     private const uint WINEVENT_OUTOFCONTEXT = 0x0000;
     private const uint WINEVENT_SKIPOWNPROCESS = 0x0002;
     private const int OBJID_WINDOW = 0;
@@ -300,7 +302,130 @@ internal static class TaskbarSync
     private static long lastActiveAppHwnd = 0;
     private static WinEventDelegate keptMinEventDelegate = null;
     private static WinEventDelegate keptFgEventDelegate = null;
+    private static WinEventDelegate keptObjEventDelegate = null;
     private static LowLevelMouseProc keptMouseHookDelegate = null;
+    private static readonly AutoResetEvent tsWake = new AutoResetEvent(false);
+    private static readonly AutoResetEvent tsPreSnapTrigger = new AutoResetEvent(false);
+    private static readonly ManualResetEvent tsPreSnapDone = new ManualResetEvent(true);
+    private static readonly AutoResetEvent tsHoverProbeTrigger = new AutoResetEvent(false);
+    private static readonly ManualResetEvent tsActiveEvent = new ManualResetEvent(true);
+    private static readonly object tsOutLock = new object();
+    private static volatile bool tsForceBinCheck = true;
+    private static volatile bool tsActiveFlag = true;
+    private static volatile bool tsEmbeddedStarted = false;
+    private static uint tsHookThreadId = 0;
+    private static Action<string> tsEmitLine = null;
+    private static JavaScriptSerializer tsSerializer = new JavaScriptSerializer { MaxJsonLength = 4 * 1024 * 1024 };
+
+    internal static string DumpTaskbarPinsJson()
+    {
+        var s = new JavaScriptSerializer { MaxJsonLength = 4 * 1024 * 1024 };
+        return s.Serialize(ReadWindowsTaskbarPins());
+    }
+
+    internal static string DumpOnceJson()
+    {
+        var s = new JavaScriptSerializer { MaxJsonLength = 4 * 1024 * 1024 };
+        return s.Serialize(CollectTaskbarWindows(false));
+    }
+
+    private static void EmitTsLine(string line)
+    {
+        var fn = tsEmitLine;
+        if (fn != null) { fn(line); return; }
+        lock (tsOutLock)
+        {
+            Console.WriteLine(line);
+            Console.Out.Flush();
+        }
+    }
+
+    internal static void HandleCommand(string line)
+    {
+        if (string.IsNullOrWhiteSpace(line)) return;
+        var parts = line.Trim().Split('\t');
+        if (parts.Length == 0) return;
+        string cmd = parts[0];
+        if (cmd == "start")
+        {
+            tsActiveFlag = true;
+            tsForceBinCheck = true;
+            tsActiveEvent.Set();
+            tsWake.Set();
+            return;
+        }
+        if (cmd == "stop")
+        {
+            tsActiveFlag = false;
+            tsActiveEvent.Reset();
+            tsWake.Set();
+            RestoreAllManagedTransitions();
+            return;
+        }
+        if (cmd == "refresh") { tsForceBinCheck = true; tsWake.Set(); return; }
+        if (cmd == "empty_trash")
+        {
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                try { SHEmptyRecycleBin(IntPtr.Zero, null, 0); } catch { }
+                tsForceBinCheck = true;
+                tsWake.Set();
+            });
+            return;
+        }
+        if (cmd == "snapwin" && parts.Length >= 3)
+        {
+            string reqId = parts[1];
+            long hv;
+            string outPath = parts.Length >= 4 ? parts[3] : "";
+            WindowSnapResult r = long.TryParse(parts[2], out hv)
+                ? InspectAndCaptureWindow(hv, outPath)
+                : new WindowSnapResult { ok = false };
+            EmitTsLine("SNAPWIN\t" + reqId + "\t" + tsSerializer.Serialize(r));
+            return;
+        }
+        if (parts.Length >= 2)
+        {
+            long hwndVal;
+            if (long.TryParse(parts[1], out hwndVal))
+            {
+                if (cmd == "activate") ActivateWindow(hwndVal, true);
+                else if (cmd == "focus") ActivateWindow(hwndVal, false);
+                else if (cmd == "minimize") MinimizeWindow(hwndVal);
+                else if (cmd == "close") CloseWindow(hwndVal);
+                tsWake.Set();
+            }
+        }
+    }
+
+    internal static void StartEmbedded(int parentPid, string iconDir, Action<string> emit)
+    {
+        if (tsEmbeddedStarted) return;
+        tsEmbeddedStarted = true;
+        stopRequested = false;
+        tsActiveFlag = false;
+        tsActiveEvent.Reset();
+        if (parentPid > 0) excludePid = (uint)parentPid;
+        if (!string.IsNullOrEmpty(iconDir)) iconCacheDir = iconDir;
+        tsEmitLine = emit;
+        new Thread(() => RunDaemonLoop(null)) { IsBackground = true }.Start();
+    }
+
+    internal static void ShutdownEmbedded()
+    {
+        stopRequested = true;
+        tsActiveFlag = false;
+        tsActiveEvent.Set();
+        tsWake.Set();
+        tsPreSnapTrigger.Set();
+        tsPreSnapDone.Set();
+        tsHoverProbeTrigger.Set();
+        if (tsHookThreadId != 0)
+        {
+            try { PostThreadMessage(tsHookThreadId, WM_QUIT, IntPtr.Zero, IntPtr.Zero); } catch { }
+        }
+        RestoreAllManagedTransitions();
+    }
     private static int pendingClickX = 0;
     private static int pendingClickY = 0;
     private static long preSnapBusyHwnd = 0;
@@ -1189,13 +1314,38 @@ internal static class TaskbarSync
             try { parent = Process.GetProcessById(parentPid); } catch { return 0; }
         }
 
-        var wake = new AutoResetEvent(false);
-        var preSnapTrigger = new AutoResetEvent(false);
-        var preSnapDone = new ManualResetEvent(true);
-        var hoverProbeTrigger = new AutoResetEvent(false);
-        var outLock = new object();
-        bool forceBinCheck = true;
-        uint hookThreadId = 0;
+        tsActiveFlag = true;
+        tsActiveEvent.Set();
+        new Thread(() =>
+        {
+            try
+            {
+                string line;
+                while ((line = Console.ReadLine()) != null)
+                {
+                    if (line.Trim() == "exit") break;
+                    HandleCommand(line);
+                }
+            }
+            catch { }
+            finally
+            {
+                stopRequested = true;
+                tsActiveEvent.Set();
+                tsWake.Set();
+            }
+        }) { IsBackground = true }.Start();
+
+        return RunDaemonLoop(parent);
+    }
+
+    private static int RunDaemonLoop(Process parent)
+    {
+        var wake = tsWake;
+        var preSnapTrigger = tsPreSnapTrigger;
+        var preSnapDone = tsPreSnapDone;
+        var hoverProbeTrigger = tsHoverProbeTrigger;
+        var serializer = tsSerializer;
 
         // Lightweight background hover probe: ONLY when cursor enters a window's top-right
         // caption strip, checks WM_NCHITTEST == HTMINBUTTON (8) so standard minimize button clicks
@@ -1206,6 +1356,7 @@ internal static class TaskbarSync
             {
                 hoverProbeTrigger.WaitOne();
                 if (stopRequested) break;
+                if (!tsActiveFlag) continue;
                 try
                 {
                     var pt = new POINT
@@ -1276,6 +1427,7 @@ internal static class TaskbarSync
             {
                 preSnapTrigger.WaitOne();
                 if (stopRequested) break;
+                if (!tsActiveFlag) continue;
                 try
                 {
                     var clickPt = new POINT
@@ -1301,7 +1453,6 @@ internal static class TaskbarSync
                     int rh = r.Bottom - r.Top;
                     if (rw < 160 || rh < 80) continue;
 
-                    // Only capture when clicking inside the top-right caption button zone (— □ ×)
                     bool inCaptionBtnZone =
                         clickPt.X >= r.Left &&
                         clickPt.X >= r.Right - 280 &&
@@ -1327,11 +1478,7 @@ internal static class TaskbarSync
                                 height = rh,
                                 snapDataUrl = dataUrl,
                             };
-                            lock (outLock)
-                            {
-                                Console.WriteLine("PRESNAP\t" + serializer.Serialize(snapObj));
-                                Console.Out.Flush();
-                            }
+                            EmitTsLine("PRESNAP\t" + serializer.Serialize(snapObj));
                         }
                     }
                     finally
@@ -1347,10 +1494,9 @@ internal static class TaskbarSync
 
         Action<IntPtr> emitExternalMinimize = (targetHwnd) =>
         {
+            if (!tsActiveFlag) return;
             RECT r;
             if (!TryConsumeExternalMinimize(targetHwnd, out r)) return;
-            // If WM_LBUTTONDOWN just started capturing this exact hwnd, wait up to 45ms so PRESNAP
-            // flushes to stdout strictly before MINIMIZED even on lightning-fast mouse taps!
             if (Interlocked.Read(ref preSnapBusyHwnd) == targetHwnd.ToInt64())
             {
                 preSnapDone.WaitOne(45);
@@ -1363,18 +1509,14 @@ internal static class TaskbarSync
                 width = Math.Max(120, r.Right - r.Left),
                 height = Math.Max(80, r.Bottom - r.Top),
             };
-            lock (outLock)
-            {
-                Console.WriteLine("MINIMIZED\t" + serializer.Serialize(evtObj));
-                Console.Out.Flush();
-            }
+            EmitTsLine("MINIMIZED\t" + serializer.Serialize(evtObj));
             wake.Set();
         };
 
         // Dedicated out-of-context WinEvent + non-blocking WH_MOUSE_LL thread (<5ms response)
         var hookThread = new Thread(() =>
         {
-            hookThreadId = GetCurrentThreadId();
+            tsHookThreadId = GetCurrentThreadId();
             keptMinEventDelegate = (hHook, evtType, hwnd, idObject, idChild, dwThread, dwTime) =>
             {
                 if (idObject != OBJID_WINDOW || idChild != 0 || hwnd == IntPtr.Zero) return;
@@ -1385,6 +1527,7 @@ internal static class TaskbarSync
                 else if (evtType == EVENT_SYSTEM_MINIMIZEEND)
                 {
                     ClearMinimizeSuppression(hwnd.ToInt64());
+                    wake.Set();
                 }
             };
             keptFgEventDelegate = (hHook, evtType, hwnd, idObject, idChild, dwThread, dwTime) =>
@@ -1392,12 +1535,24 @@ internal static class TaskbarSync
                 if (evtType == EVENT_SYSTEM_FOREGROUND && idObject == OBJID_WINDOW && idChild == 0 && hwnd != IntPtr.Zero)
                 {
                     UpdateLastActiveFromForeground(hwnd);
+                    wake.Set();
+                }
+            };
+            int lastObjWakeTick = 0;
+            keptObjEventDelegate = (hHook, evtType, hwnd, idObject, idChild, dwThread, dwTime) =>
+            {
+                if (!tsActiveFlag || idObject != OBJID_WINDOW || idChild != 0 || hwnd == IntPtr.Zero) return;
+                int nowTick = Environment.TickCount;
+                if (unchecked(nowTick - lastObjWakeTick) >= 65)
+                {
+                    lastObjWakeTick = nowTick;
+                    wake.Set();
                 }
             };
             IntPtr hMouseHook = IntPtr.Zero;
             keptMouseHookDelegate = (nCode, wParam, lParam) =>
             {
-                if (nCode >= 0)
+                if (nCode >= 0 && tsActiveFlag)
                 {
                     int msgId = wParam.ToInt32();
                     if (msgId == WM_MOUSEMOVE)
@@ -1425,7 +1580,6 @@ internal static class TaskbarSync
                             Interlocked.Exchange(ref pendingClickY, ms.pt.Y);
                             preSnapTrigger.Set();
 
-                            // Surgical zero-flash intercept ONLY when cursor was confirmed on HTMINBUTTON (8)
                             long hovHwnd = Interlocked.Read(ref hoveredMinBtnHwnd);
                             if (hovHwnd != 0 &&
                                 unchecked(Environment.TickCount - Thread.VolatileRead(ref hoveredMinBtnTick)) <= 220 &&
@@ -1474,13 +1628,7 @@ internal static class TaskbarSync
                                                 height = Math.Max(80, rr.Bottom - rr.Top),
                                             };
                                             int prevSelfMinTick = GetSelfMinimizedTick(capturedHv);
-                                            lock (outLock)
-                                            {
-                                                Console.WriteLine("MINIMIZE_REQ\t" + serializer.Serialize(reqObj));
-                                                Console.Out.Flush();
-                                            }
-                                            // Built-in 420ms failsafe: only fire if Electron never called MinimizeWindow
-                                            // (never re-minimizes if user quickly restored within 420ms!)
+                                            EmitTsLine("MINIMIZE_REQ\t" + serializer.Serialize(reqObj));
                                             Thread.Sleep(420);
                                             if (GetSelfMinimizedTick(capturedHv) == prevSelfMinTick && IsWindow(th) && !IsIconic(th))
                                             {
@@ -1514,6 +1662,14 @@ internal static class TaskbarSync
                 0,
                 0,
                 WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+            IntPtr hObjHook = SetWinEventHook(
+                EVENT_OBJECT_SHOW,
+                EVENT_OBJECT_HIDE,
+                IntPtr.Zero,
+                keptObjEventDelegate,
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
             hMouseHook = SetWindowsHookEx(WH_MOUSE_LL, keptMouseHookDelegate, GetModuleHandle(null), 0);
             try
             {
@@ -1528,76 +1684,17 @@ internal static class TaskbarSync
             finally
             {
                 if (hMouseHook != IntPtr.Zero) UnhookWindowsHookEx(hMouseHook);
+                if (hObjHook != IntPtr.Zero) UnhookWinEvent(hObjHook);
                 if (hMinHook != IntPtr.Zero) UnhookWinEvent(hMinHook);
                 if (hFgHook != IntPtr.Zero) UnhookWinEvent(hFgHook);
                 GC.KeepAlive(keptMouseHookDelegate);
+                GC.KeepAlive(keptObjEventDelegate);
                 GC.KeepAlive(keptMinEventDelegate);
                 GC.KeepAlive(keptFgEventDelegate);
             }
         }) { IsBackground = true };
         hookThread.SetApartmentState(ApartmentState.STA);
         hookThread.Start();
-
-        new Thread(() =>
-        {
-            try
-            {
-                string line;
-                while ((line = Console.ReadLine()) != null)
-                {
-                    var parts = line.Trim().Split('\t');
-                    if (parts.Length == 0) continue;
-                    string cmd = parts[0];
-                    if (cmd == "exit") break;
-                    if (cmd == "refresh") { forceBinCheck = true; wake.Set(); continue; }
-                    if (cmd == "empty_trash")
-                    {
-                        ThreadPool.QueueUserWorkItem(_ =>
-                        {
-                            try { SHEmptyRecycleBin(IntPtr.Zero, null, 0); } catch { }
-                            forceBinCheck = true;
-                            wake.Set();
-                        });
-                        continue;
-                    }
-
-                    if (cmd == "snapwin" && parts.Length >= 3)
-                    {
-                        string reqId = parts[1];
-                        long hv;
-                        string outPath = parts.Length >= 4 ? parts[3] : "";
-                        WindowSnapResult r = long.TryParse(parts[2], out hv)
-                            ? InspectAndCaptureWindow(hv, outPath)
-                            : new WindowSnapResult { ok = false };
-                        lock (outLock)
-                        {
-                            Console.WriteLine("SNAPWIN\t" + reqId + "\t" + serializer.Serialize(r));
-                            Console.Out.Flush();
-                        }
-                        continue;
-                    }
-
-                    if (parts.Length >= 2)
-                    {
-                        long hwndVal;
-                        if (long.TryParse(parts[1], out hwndVal))
-                        {
-                            if (cmd == "activate") ActivateWindow(hwndVal, true);
-                            else if (cmd == "focus") ActivateWindow(hwndVal, false);
-                            else if (cmd == "minimize") MinimizeWindow(hwndVal);
-                            else if (cmd == "close") CloseWindow(hwndVal);
-                            wake.Set();
-                        }
-                    }
-                }
-            }
-            catch { }
-            finally
-            {
-                stopRequested = true;
-                wake.Set();
-            }
-        }) { IsBackground = true }.Start();
 
         string lastJson = "";
         long lastBinCount = -1;
@@ -1606,11 +1703,17 @@ internal static class TaskbarSync
         {
             while (!stopRequested && (parent == null || !parent.HasExited))
             {
+                if (!tsActiveFlag)
+                {
+                    lastJson = "";
+                    lastBinCount = -1;
+                    tsActiveEvent.WaitOne(1000);
+                    continue;
+                }
                 try
                 {
                     var items = CollectTaskbarWindows(true);
                     PruneClosedManagedTransitions();
-                    // Fallback check in case an app minimized without firing EVENT_SYSTEM_MINIMIZESTART
                     foreach (var it in items)
                     {
                         if (!it.isMinimized) continue;
@@ -1625,31 +1728,25 @@ internal static class TaskbarSync
                     if (json != lastJson)
                     {
                         lastJson = json;
-                        lock (outLock)
-                        {
-                            Console.WriteLine("WIN\t" + json);
-                            Console.Out.Flush();
-                        }
+                        EmitTsLine("WIN\t" + json);
                     }
 
-                    if (forceBinCheck || lastBinCount < 0 || unchecked(Environment.TickCount - binCheckTick) >= 1500)
+                    if (tsForceBinCheck || lastBinCount < 0 || unchecked(Environment.TickCount - binCheckTick) >= 2200)
                     {
-                        forceBinCheck = false;
+                        tsForceBinCheck = false;
                         binCheckTick = Environment.TickCount;
                         long binCount = QueryRecycleBinCount();
                         if (binCount != lastBinCount)
                         {
                             lastBinCount = binCount;
-                            lock (outLock)
-                            {
-                                Console.WriteLine("BIN\t" + binCount);
-                                Console.Out.Flush();
-                            }
+                            EmitTsLine("BIN\t" + binCount);
                         }
                     }
                 }
                 catch { }
-                wake.WaitOne(220);
+                // Event-driven WinEvent hooks wake immediately on window focus/open/close/minimize;
+                // lazy 850ms fallback heartbeat cuts idle EnumWindows scans by ~4x!
+                wake.WaitOne(850);
             }
         }
         finally
@@ -1658,9 +1755,9 @@ internal static class TaskbarSync
             preSnapTrigger.Set();
             preSnapDone.Set();
             hoverProbeTrigger.Set();
-            if (hookThreadId != 0)
+            if (tsHookThreadId != 0)
             {
-                try { PostThreadMessage(hookThreadId, WM_QUIT, IntPtr.Zero, IntPtr.Zero); } catch { }
+                try { PostThreadMessage(tsHookThreadId, WM_QUIT, IntPtr.Zero, IntPtr.Zero); } catch { }
             }
             RestoreAllManagedTransitions();
             if (parent != null) parent.Dispose();

@@ -403,18 +403,125 @@
     hitTest();
   }
 
+  let preblurredWpBlobUrl = null;
+  let preblurredWpKey = '';
+  let preblurredWpSeq = 0;
+  let preblurredWpTimer = null;
+
+  function clearPreblurredWallpaper() {
+    clearTimeout(preblurredWpTimer);
+    preblurredWpKey = '';
+    preblurredWpSeq++;
+    document.body.classList.remove('has-preblurred-wp');
+    if (preblurredWpBlobUrl) {
+      try { URL.revokeObjectURL(preblurredWpBlobUrl); } catch {}
+      preblurredWpBlobUrl = null;
+    }
+  }
+
+  function schedulePreblurredWallpaper(rawUrl, blurPx, theme) {
+    const targetW = Math.max(240, Math.min(640, Math.round(window.innerWidth * 0.25)));
+    const targetH = Math.max(135, Math.min(360, Math.round(window.innerHeight * 0.25)));
+    const key = `${rawUrl}|${blurPx}|${theme}|${targetW}x${targetH}`;
+    if (key === preblurredWpKey && preblurredWpBlobUrl) {
+      document.documentElement.style.setProperty('--wallpaper', `url("${preblurredWpBlobUrl}")`);
+      document.body.classList.add('has-preblurred-wp');
+      return;
+    }
+
+    clearTimeout(preblurredWpTimer);
+    const seq = ++preblurredWpSeq;
+    preblurredWpTimer = setTimeout(() => {
+      const img = new Image();
+      img.onload = () => {
+        if (seq !== preblurredWpSeq || !img.naturalWidth || !img.naturalHeight) return;
+        try {
+          const scale = targetW / Math.max(1, window.innerWidth);
+          const scaledBlur = Math.max(1, Math.round(blurPx * scale * 10) / 10);
+          const pad = Math.ceil(scaledBlur * 2.4) + 4;
+
+          const work = document.createElement('canvas');
+          work.width = targetW + pad * 2;
+          work.height = targetH + pad * 2;
+          const wctx = work.getContext('2d');
+          if (!wctx) return;
+
+          // Cover-fit image onto expanded canvas so edge pixels never darken during blur
+          const imgRatio = img.naturalWidth / img.naturalHeight;
+          const boxRatio = work.width / work.height;
+          let dw = work.width;
+          let dh = work.height;
+          let dx = 0;
+          let dy = 0;
+          if (imgRatio > boxRatio) {
+            dh = work.height;
+            dw = dh * imgRatio;
+            dx = (work.width - dw) / 2;
+          } else {
+            dw = work.width;
+            dh = dw / imgRatio;
+            dy = (work.height - dh) / 2;
+          }
+
+          let themeFilter = `blur(${scaledBlur}px) saturate(1.3)`;
+          if (theme === 'light-frost') themeFilter = `blur(${scaledBlur}px) saturate(1.26) brightness(1.02)`;
+          else if (theme === 'dark-frost') themeFilter = `blur(${scaledBlur}px) saturate(1.2) brightness(0.86)`;
+
+          wctx.filter = themeFilter;
+          wctx.drawImage(img, dx, dy, dw, dh);
+          wctx.filter = 'none';
+
+          const out = document.createElement('canvas');
+          out.width = targetW;
+          out.height = targetH;
+          const octx = out.getContext('2d');
+          if (!octx) return;
+          octx.drawImage(work, pad, pad, targetW, targetH, 0, 0, targetW, targetH);
+
+          out.toBlob((blob) => {
+            if (!blob || seq !== preblurredWpSeq) return;
+            const nextUrl = URL.createObjectURL(blob);
+            const prevUrl = preblurredWpBlobUrl;
+            preblurredWpBlobUrl = nextUrl;
+            preblurredWpKey = key;
+            document.documentElement.style.setProperty('--wallpaper', `url("${nextUrl}")`);
+            document.body.classList.add('has-preblurred-wp');
+            if (prevUrl) {
+              setTimeout(() => { try { URL.revokeObjectURL(prevUrl); } catch {} }, 1000);
+            }
+          }, 'image/jpeg', 0.88);
+        } catch {}
+      };
+      img.src = rawUrl;
+    }, preblurredWpBlobUrl ? 85 : 0);
+  }
+
   function applyConfig(cfg) {
     state.config = cfg;
     const root = document.documentElement;
     root.dataset.theme = cfg.theme;
-    root.style.setProperty('--glass-blur', (cfg.glassBlur || 28) + 'px');
+    const blurPx = cfg.glassBlur || 28;
+    root.style.setProperty('--glass-blur', blurPx + 'px');
     root.style.setProperty('--glass-opacity', cfg.glassOpacity ?? .24);
     modalOpenHint.textContent = (cfg.singleClickOpen ? '单击' : '双击') + '打开 · 右键查看更多操作';
     // Only sample wallpaper inside the clipped glass, leaving real desktop pixels untouched.
     const sample = cfg.wallpaperMode === 'custom' || (cfg.wallpaperMode === 'system' && state.hasSystemWallpaper);
-    const img = sample ? 'url("glass-asset://wallpaper/current?v=' + encodeURIComponent(cfg.customWallpaperPath || 'system') + '")' : 'none';
-    root.style.setProperty('--wallpaper', img);
-    if (verify && sample) wallpaperLayer.style.backgroundImage = img;
+    const isPreset = String(cfg.wallpaperMode || '').startsWith('preset-');
+    const rawUrl = sample ? 'glass-asset://wallpaper/current?v=' + encodeURIComponent(cfg.customWallpaperPath || 'system') : '';
+    const imgCss = rawUrl ? `url("${rawUrl}")` : 'none';
+    document.body.classList.toggle('no-sample-layer', !sample && !isPreset);
+
+    if (sample) {
+      if (!preblurredWpBlobUrl) {
+        root.style.setProperty('--wallpaper', imgCss);
+      }
+      schedulePreblurredWallpaper(rawUrl, blurPx, cfg.theme || 'light-frost');
+    } else {
+      clearPreblurredWallpaper();
+      root.style.setProperty('--wallpaper', imgCss);
+    }
+
+    if (verify && sample) wallpaperLayer.style.backgroundImage = imgCss;
     if (verify && !sample) wallpaperLayer.classList.add('preview-background');
     for (const el of boxesContainer.querySelectorAll('.sample')) el.className = 'sample wp-' + cfg.wallpaperMode;
     audioWaveCtrl?.applyConfig(cfg);
@@ -1262,6 +1369,13 @@
     window.addEventListener('resize', () => {
       finishIntro?.();
       finishReveal?.();
+      if (state.config) {
+        const sample = state.config.wallpaperMode === 'custom' || (state.config.wallpaperMode === 'system' && state.hasSystemWallpaper);
+        if (sample) {
+          const rawUrl = 'glass-asset://wallpaper/current?v=' + encodeURIComponent(state.config.customWallpaperPath || 'system');
+          schedulePreblurredWallpaper(rawUrl, state.config.glassBlur || 28, state.config.theme || 'light-frost');
+        }
+      }
       if (state.scan) renderBoxes();
       audioWaveCtrl?.place();
       lyricsWheelCtrl?.place();
@@ -1382,6 +1496,7 @@
     document.getElementById('btn-refresh').addEventListener('click', async () => {
       const res = await window.glassAPI.refreshDesktop();
       state.hasSystemWallpaper = res.hasSystemWallpaper;
+      clearPreblurredWallpaper();
       applyConfig(state.config);
       state.scan = res.scan;
       renderBoxes();
@@ -2037,6 +2152,11 @@
       if (cmd.type === 'open-spotlight') { chestCarouselCtrl?.close({ instant: true }); openSpotlight(); }
       if (cmd.type === 'open-settings') { chestCarouselCtrl?.close({ instant: true }); openSettings(); }
       if (cmd.type === 'open-recycle-cleaner') { chestCarouselCtrl?.close({ instant: true }); recycleModalCtrl?.open(); }
+      if (cmd.type === 'occlusion') {
+        const occ = Boolean(cmd.occluded);
+        audioWaveCtrl?.setOccluded(occ);
+        lyricsWheelCtrl?.setOccluded(occ);
+      }
       if (cmd.type === 'hide-context-menu') hideContextMenu();
       if (cmd.type === 'replay') replay();
     });

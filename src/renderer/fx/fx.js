@@ -4,8 +4,29 @@
   let windowRafId = 0;
   let vacuumRafId = 0;
   let activeVacuumRunId = 0;
+  let vramReleaseTimer = 0;
   const activeWindowRuns = new Map(); // runId -> concurrent orb-flight animation state
   const cancelledRunIds = new Set();
+
+  function cancelVramRelease() {
+    if (vramReleaseTimer) {
+      clearTimeout(vramReleaseTimer);
+      vramReleaseTimer = 0;
+    }
+  }
+
+  // Release the full-screen HiDPI canvas VRAM backing store when FX is idle
+  function scheduleVramRelease(delayMs = 4000) {
+    cancelVramRelease();
+    vramReleaseTimer = setTimeout(() => {
+      vramReleaseTimer = 0;
+      if (activeWindowRuns.size === 0 && !vacuumRafId && !windowRafId) {
+        canvas.width = 1;
+        canvas.height = 1;
+        prewarmedSnap = null;
+      }
+    }, delayMs);
+  }
 
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
   const lerp = (a, b, t) => a + (b - a) * t;
@@ -16,6 +37,7 @@
   const easeOutQuart = t => 1 - Math.pow(1 - t, 4);
 
   function syncCanvas() {
+    cancelVramRelease();
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const w = window.innerWidth;
     const h = window.innerHeight;
@@ -354,6 +376,7 @@
           for (const id of finished) window.fxAPI.notifyDone(id);
         });
       }
+      scheduleVramRelease(4000);
     } else {
       for (const id of finished) window.fxAPI.notifyDone(id);
     }
@@ -1255,6 +1278,7 @@
           window.fxAPI.notifyPhase(runId, 'vacuum-dock-touchdown');
         }
         window.fxAPI.notifyDone(runId);
+        scheduleVramRelease(4000);
       }
     }
 
@@ -1282,6 +1306,7 @@
       requestAnimationFrame(() => {
         if (!windowRafId && !vacuumRafId && activeWindowRuns.size === 0) ctx.clearRect(0, 0, vw, vh);
         window.fxAPI.notifyWarmupDone?.();
+        scheduleVramRelease(1800);
       });
     });
   }
@@ -1312,6 +1337,7 @@
       if (!vacuumRafId) {
         const { w: vw, h: vh } = syncCanvas();
         ctx.clearRect(0, 0, vw, vh);
+        scheduleVramRelease(4000);
       }
     }
   });

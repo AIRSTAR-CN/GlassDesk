@@ -1,7 +1,7 @@
 # Dependencies & build output
 node_modules/
 dist/
-dist-out/
+dist-*/
 
 # Local backups & temporary verification artifacts
 backups/
@@ -14,6 +14,8 @@ Thumbs.db
 native/DesktopSession.exe
 native/DesktopSessionV2.exe
 native/DesktopSessionV3.exe
+native/DesktopSessionV4.exe
+native/AudioCapture.exe
 native/TaskbarSync.exe
 native/TaskbarSyncV2.exe
 native/TaskbarSyncV3.exe
@@ -25,4 +27,6 @@ native/TaskbarSyncV8.exe
 native/TaskbarSyncV9.exe
 native/TaskbarSyncV10.exe
 native/TaskbarSyncV11.exe
+native/TaskbarSyncV12.exe
 native/MediaSession.exe
+native/MediaSessionV2.exe

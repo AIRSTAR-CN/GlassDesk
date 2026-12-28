@@ -24,7 +24,11 @@
     "productName": "GlassDesk",
     "artifactName": "GlassDesk-${version}-${arch}-${target}.${ext}",
     "asar": true,
-    "compression": "normal",
+    "compression": "maximum",
+    "electronLanguages": [
+      "zh-CN",
+      "en-US"
+    ],
     "directories": {
       "output": "dist"
     },
@@ -35,8 +39,8 @@
     ],
     "extraResources": [
       {
-        "from": "native/DesktopSessionV4.exe",
-        "to": "native/DesktopSessionV4.exe"
+        "from": "native/GlassDeskNative.exe",
+        "to": "native/GlassDeskNative.exe"
       },
       {
         "from": "native/DesktopPositions.exe",
@@ -45,18 +49,6 @@
       {
         "from": "native/IconExtractor.exe",
         "to": "native/IconExtractor.exe"
-      },
-      {
-        "from": "native/AudioCapture.exe",
-        "to": "native/AudioCapture.exe"
-      },
-      {
-        "from": "native/MediaSessionV2.exe",
-        "to": "native/MediaSessionV2.exe"
-      },
-      {
-        "from": "native/TaskbarSyncV12.exe",
-        "to": "native/TaskbarSyncV12.exe"
       }
     ],
     "win": {

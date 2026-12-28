@@ -43,6 +43,7 @@ const AudioWave = (() => {
     let height = 124;
     let dpr = Math.min(window.devicePixelRatio || 1, 2);
     let dragging = false;
+    let occluded = false;
 
     function resizeCanvas() {
       dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -108,7 +109,7 @@ const AudioWave = (() => {
     }
 
     function pushFrame(frame) {
-      if (!cfg.enabled || !frame) return;
+      if (!cfg.enabled || occluded || !frame) return;
       const sens = cfg.sensitivity || 1.15;
       targetVol = clamp((frame.vol || 0) * sens, 0, 1.25);
       targetBass = clamp((frame.bass || 0) * sens, 0, 1.3);
@@ -121,9 +122,20 @@ const AudioWave = (() => {
     }
 
     function ensureRunning() {
-      if (!rafId && cfg.enabled) {
+      if (!rafId && cfg.enabled && !occluded) {
         lastTs = performance.now();
         rafId = requestAnimationFrame(loop);
+      }
+    }
+
+    function setOccluded(next) {
+      const flag = Boolean(next);
+      if (flag === occluded) return;
+      occluded = flag;
+      if (occluded) {
+        stopLoop();
+      } else if (cfg.enabled) {
+        ensureRunning();
       }
     }
 
@@ -136,7 +148,7 @@ const AudioWave = (() => {
 
     function loop(now) {
       rafId = 0;
-      if (!cfg.enabled) return;
+      if (!cfg.enabled || occluded) return;
 
       const dt = Math.min(48, Math.max(8, now - lastTs));
       lastTs = now;
@@ -537,6 +549,7 @@ const AudioWave = (() => {
       applyConfig,
       pushFrame,
       place,
+      setOccluded,
       injectDemo,
       isDragging: () => dragging,
     };

@@ -78,33 +78,97 @@ internal static class DesktopSession
 
     static volatile bool enabled, lower, done;
     static volatile int heartbeat;
+    static volatile bool embeddedStarted;
+    static Action<string> emitLine;
     static readonly AutoResetEvent wake = new AutoResetEvent(false);
+
+    static void EmitOut(string line) {
+        var fn = emitLine;
+        if (fn != null) { fn(line); return; }
+        Console.WriteLine(line);
+        Console.Out.Flush();
+    }
+
+    internal static void HandleCommand(string cmd) {
+        if (string.IsNullOrEmpty(cmd)) return;
+        heartbeat = Environment.TickCount;
+        if (cmd == "on") enabled = true;
+        else if (cmd == "off") enabled = false;
+        else if (cmd == "lower") lower = true;
+        else if (cmd == "alive") { /* heartbeat already updated */ return; }
+        else if (cmd.StartsWith("snap\t")) {
+            var parts = cmd.Split('\t');
+            bool ok = false;
+            string id = parts.Length >= 2 ? parts[1] : "";
+            if (parts.Length >= 7) {
+                int x, y, w, h;
+                if (int.TryParse(parts[2], out x) && int.TryParse(parts[3], out y) &&
+                    int.TryParse(parts[4], out w) && int.TryParse(parts[5], out h)) {
+                    ok = CaptureBackdrop(x, y, w, h, parts[6]);
+                }
+            }
+            EmitOut((ok ? "SNAP_OK\t" : "SNAP_ERR\t") + id);
+            return;
+        }
+        else if (cmd == "exit") {
+            done = true;
+            wake.Set();
+            return;
+        }
+        wake.Set();
+    }
+
+    internal static void StartEmbedded(int parentPid, long hwndVal, Action<string> emit) {
+        if (embeddedStarted) return;
+        IntPtr widget = new IntPtr(hwndVal);
+        if (parentPid < 1 || Owner(widget) != parentPid) return;
+        embeddedStarted = true;
+        done = false;
+        enabled = false;
+        lower = false;
+        emitLine = emit;
+        heartbeat = Environment.TickCount;
+        new Thread(() => {
+            try {
+                using (var owner = Process.GetProcessById(parentPid)) {
+                    while (!done && !owner.HasExited && Owner(widget) == parentPid) {
+                        if (lower) {
+                            lower = false;
+                            SetWindowPos(widget, new IntPtr(1), 0, 0, 0, 0, 0x4013);
+                        }
+                        bool active = enabled && IsWindowVisible(widget) && !IsIconic(widget)
+                            && unchecked((uint)(Environment.TickCount - heartbeat)) < 9000;
+                        if (!active) Restore();
+                        else {
+                            IntPtr list = Icons();
+                            if (hidden != list) Restore();
+                            if (list != IntPtr.Zero && hidden == IntPtr.Zero &&
+                                (GetWindowLong(list, -16) & 0x10000000) != 0 && ShowWindowAsync(list, 0))
+                                hidden = list;
+                        }
+                        wake.WaitOne(700);
+                    }
+                }
+            } catch { }
+            finally {
+                Restore();
+                embeddedStarted = false;
+            }
+        }) { IsBackground = true }.Start();
+    }
+
+    internal static void ShutdownEmbedded() {
+        done = true;
+        wake.Set();
+        Restore();
+    }
 
     static void Input() {
         try {
             string cmd;
             while ((cmd = Console.ReadLine()) != null) {
-                heartbeat = Environment.TickCount;
-                if (cmd == "on") enabled = true;
-                else if (cmd == "off") enabled = false;
-                else if (cmd == "lower") lower = true;
-                else if (cmd.StartsWith("snap\t")) {
-                    var parts = cmd.Split('\t');
-                    bool ok = false;
-                    string id = parts.Length >= 2 ? parts[1] : "";
-                    if (parts.Length >= 7) {
-                        int x, y, w, h;
-                        if (int.TryParse(parts[2], out x) && int.TryParse(parts[3], out y) &&
-                            int.TryParse(parts[4], out w) && int.TryParse(parts[5], out h)) {
-                            ok = CaptureBackdrop(x, y, w, h, parts[6]);
-                        }
-                    }
-                    Console.WriteLine((ok ? "SNAP_OK\t" : "SNAP_ERR\t") + id);
-                    Console.Out.Flush();
-                    continue;
-                }
-                else if (cmd == "exit") break;
-                wake.Set();
+                if (cmd == "exit") break;
+                HandleCommand(cmd);
             }
         } finally { done = true; wake.Set(); }
     }

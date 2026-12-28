@@ -79,6 +79,37 @@ internal static class AudioCapture
     }
 
     private static volatile bool stopRequested = false;
+    private static volatile bool activeFlag = true;
+    private static volatile bool embeddedStarted = false;
+    private static readonly ManualResetEvent activeEvent = new ManualResetEvent(true);
+    private static Action<string> emitLine = null;
+
+    internal static void StartEmbedded(Action<string> emit)
+    {
+        if (embeddedStarted) return;
+        embeddedStarted = true;
+        stopRequested = false;
+        activeFlag = false;
+        activeEvent.Reset();
+        emitLine = emit;
+        var t = new Thread(() => RunLoop(null, false)) { IsBackground = true };
+        t.SetApartmentState(ApartmentState.MTA);
+        t.Start();
+    }
+
+    internal static void SetActive(bool active)
+    {
+        activeFlag = active;
+        if (active) activeEvent.Set();
+        else activeEvent.Reset();
+    }
+
+    internal static void ShutdownEmbedded()
+    {
+        stopRequested = true;
+        activeFlag = false;
+        activeEvent.Set();
+    }
 
     [MTAThread]
     private static int Main(string[] args)
@@ -102,6 +133,7 @@ internal static class AudioCapture
                 }
                 catch { }
                 stopRequested = true;
+                activeEvent.Set();
             }) { IsBackground = true }.Start();
         }
 
@@ -110,7 +142,13 @@ internal static class AudioCapture
         {
             try { parent = Process.GetProcessById(parentPid); } catch { return 0; }
         }
+        activeFlag = true;
+        activeEvent.Set();
+        return RunLoop(parent, selfTest);
+    }
 
+    private static int RunLoop(Process parent, bool selfTest)
+    {
         double[] hann = new double[FFT_SIZE];
         for (int i = 0; i < FFT_SIZE; i++)
         {
@@ -131,6 +169,13 @@ internal static class AudioCapture
         {
             while (!stopRequested && (parent == null || !parent.HasExited))
             {
+                // When paused (disabled or desktop covered by maximized app), release WASAPI and sleep at 0% CPU!
+                if (!activeFlag && !selfTest)
+                {
+                    activeEvent.WaitOne(1000);
+                    continue;
+                }
+
                 IMMDeviceEnumerator enumerator = null;
                 IMMDevice device = null;
                 IAudioClient client = null;
@@ -235,7 +280,7 @@ internal static class AudioCapture
                     int deviceCheckTick = Environment.TickCount;
                     byte[] rawBuf = new byte[65536];
 
-                    while (!stopRequested && (parent == null || !parent.HasExited))
+                    while (!stopRequested && activeFlag && (parent == null || !parent.HasExited))
                     {
                         // Check every 2.5s if user switched output device (e.g. speakers -> headphones)
                         if (unchecked(Environment.TickCount - deviceCheckTick) > 2500)
@@ -343,7 +388,7 @@ internal static class AudioCapture
                                 Array.Clear(smoothBands, 0, BANDS);
                                 EmitFrame(sb, 0, 0, smoothBands);
                             }
-                            Thread.Sleep(silentFrames > 40 ? 45 : 18);
+                            Thread.Sleep(silentFrames > 40 ? 90 : 20);
                             continue;
                         }
 
@@ -426,7 +471,10 @@ internal static class AudioCapture
             if (i > 0) sb.Append(',');
             sb.Append((int)Math.Round(bands[i] * 1000.0));
         }
-        Console.WriteLine(sb.ToString());
+        string outStr = sb.ToString();
+        var fn = emitLine;
+        if (fn != null) { fn(outStr); return; }
+        Console.WriteLine(outStr);
         Console.Out.Flush();
     }
 

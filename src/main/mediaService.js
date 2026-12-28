@@ -211,9 +211,10 @@ function httpsDownloadToFile(urlStr, outPath, timeoutMs = 4500) {
 }
 
 class MediaService {
-  constructor(app, projectRoot, onState) {
+  constructor(app, projectRoot, onState, nativeHost = null) {
     this.app = app;
     this.exePath = path.join(projectRoot, 'native', 'MediaSessionV2.exe');
+    this.nativeHost = nativeHost && nativeHost.isAvailable() ? nativeHost : null;
     this.coverDir = path.join(app.getPath('userData'), 'media-covers');
     this.lyricsDir = path.join(app.getPath('userData'), 'lyrics-cache');
     fs.mkdirSync(this.coverDir, { recursive: true });
@@ -223,6 +224,8 @@ class MediaService {
     this.child = null;
     this.running = false;
     this.restartTimer = null;
+    this.hostUnsub = null;
+    this.hostRestartUnsub = null;
 
     this.currentTrackKey = '';
     this.barSample = null;
@@ -247,7 +250,27 @@ class MediaService {
   }
 
   start() {
-    if (this.running || !fs.existsSync(this.exePath)) return;
+    if (this.running) return;
+    if (this.nativeHost) {
+      this.running = true;
+      if (!this.hostUnsub) {
+        this.hostUnsub = this.nativeHost.on('MS', (line) => {
+          if (!this.running || !line.startsWith('MEDIA\t')) return;
+          try {
+            const raw = JSON.parse(line.slice(6));
+            this._handleMediaFrame(raw);
+          } catch {}
+        });
+      }
+      if (!this.hostRestartUnsub) {
+        this.hostRestartUnsub = this.nativeHost.onRestart(() => {
+          if (this.running) this.nativeHost.send('MS', 'start');
+        });
+      }
+      this.nativeHost.send('MS', 'start');
+      return;
+    }
+    if (!fs.existsSync(this.exePath)) return;
     this.running = true;
     this._spawn();
   }
@@ -607,10 +630,13 @@ class MediaService {
   }
 
   control(action) {
-    if (!this.child || !this.child.stdin.writable) return;
-    if (action === 'toggle' || action === 'next' || action === 'prev' || action === 'refresh') {
-      this.child.stdin.write(action + '\n');
+    if (action !== 'toggle' && action !== 'next' && action !== 'prev' && action !== 'refresh') return;
+    if (this.nativeHost) {
+      this.nativeHost.send('MS', action);
+      return;
     }
+    if (!this.child || !this.child.stdin.writable) return;
+    this.child.stdin.write(action + '\n');
   }
 
   getState() {
@@ -625,9 +651,14 @@ class MediaService {
   }
 
   stop() {
+    if (!this.running && !this.child) return;
     this.running = false;
     this._freezeClock();
     clearTimeout(this.restartTimer);
+    if (this.nativeHost) {
+      this.nativeHost.send('MS', 'stop');
+      return;
+    }
     if (this.child) {
       const proc = this.child;
       this.child = null;

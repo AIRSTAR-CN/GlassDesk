@@ -31,19 +31,16 @@ jobs:
         shell: pwsh
         run: |
           $required = @(
-            'native/DesktopSessionV4.exe',
+            'native/GlassDeskNative.exe',
             'native/DesktopPositions.exe',
-            'native/IconExtractor.exe',
-            'native/AudioCapture.exe',
-            'native/MediaSessionV2.exe',
-            'native/TaskbarSyncV12.exe'
+            'native/IconExtractor.exe'
           )
           $missing = $required | Where-Object { -not (Test-Path $_) }
           if ($missing.Count -gt 0) {
             Write-Host "Missing native helpers: $($missing -join ', '); compiling..."
             ./native/build.ps1
           } else {
-            Write-Host "All 6 verified Windows 11 native helpers present."
+            Write-Host "All 3 verified Windows 11 native helpers present."
           }
 
       - name: Install dependencies

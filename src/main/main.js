@@ -23,6 +23,7 @@ const { AudioService } = require('./audioService');
 const { MediaService } = require('./mediaService');
 const { TaskbarService, readWindowsTaskbarPinnedApps } = require('./taskbarService');
 const { TrashCleanerService } = require('./trashCleanerService');
+const { NativeHost } = require('./nativeHost');
 const { buildDefaultDockItems, getRunningProcessNames } = require('./dockApps');
 
 const PROJECT_ROOT = path.resolve(__dirname, '..', '..');
@@ -124,6 +125,7 @@ protocol.registerSchemesAsPrivileged([
 let configStore;
 let iconService;
 let desktopScanner;
+let nativeHost = null;
 let audioService = null;
 let mediaService = null;
 let taskbarService = null;
@@ -134,7 +136,9 @@ let fxWindow = null;
 let tray = null;
 const windowSnapCache = new Map();
 const preSnapCache = new Map();
+const recentMinimizeFxAt = new Map();
 const pendingFxRuns = new Map();
+let desktopOccluded = false;
 let pendingTrashRectResolver = null;
 const pendingItemRectResolvers = new Map();
 let lastResolvedDockData = null;
@@ -310,7 +314,7 @@ function createDesktopWindow() {
     },
   });
 
-  if (!verifying) session = watchWindow(desktopWindow);
+  if (!verifying) session = watchWindow(desktopWindow, nativeHost);
   desktopWindow.setIgnoreMouseEvents(true, { forward: true });
   desktopWindow.on('show', () => {
     syncIcons();
@@ -742,9 +746,52 @@ async function broadcastDockUpdate() {
     const payload = await resolveDockItemsWithIcons();
     if (dockWindow && !dockWindow.isDestroyed()) {
       dockWindow.webContents.send('dock:updated', payload);
+      // Derive running process names directly from TaskbarSync live groups (eliminates every-3.5s tasklist.exe spawning!)
+      if (configStore.get().dock?.syncTaskbar !== false && taskbarService) {
+        const runningSet = new Set();
+        for (const g of taskbarService.getLatestGroups()) {
+          const p = (g.processName || '').toLowerCase();
+          if (!p) continue;
+          runningSet.add(p);
+          if (PROCESS_ALIASES[p]) runningSet.add(PROCESS_ALIASES[p]);
+        }
+        dockWindow.webContents.send('dock:running-updated', Array.from(runningSet));
+      }
     }
   } catch (err) {
     console.warn('[Main] Dock update error:', err.message);
+  }
+}
+
+function pruneClosedWindowCaches(groups) {
+  if (!Array.isArray(groups)) return;
+  const liveHwnds = new Set();
+  for (const g of groups) {
+    if (!g || !Array.isArray(g.hwnds)) continue;
+    for (const h of g.hwnds) liveHwnds.add(h);
+  }
+  const now = Date.now();
+  for (const h of Array.from(windowSnapCache.keys())) {
+    if (!liveHwnds.has(h)) windowSnapCache.delete(h);
+  }
+  for (const [h, entry] of Array.from(preSnapCache.entries())) {
+    if (!liveHwnds.has(h) || now - (entry?.ts || 0) > 8000) preSnapCache.delete(h);
+  }
+  for (const [h, ts] of Array.from(recentMinimizeFxAt.entries())) {
+    if (!liveHwnds.has(h) || now - ts > 15000) recentMinimizeFxAt.delete(h);
+  }
+}
+
+function syncDesktopOcclusion() {
+  const nextOccluded = !verifying && !isQuitting &&
+    mode !== 'dialog' && mode !== 'chest' &&
+    Boolean(taskbarService?.hasMaximizedForegroundWindow());
+  if (nextOccluded === desktopOccluded) return;
+  desktopOccluded = nextOccluded;
+  syncAudioService();
+  syncMediaService();
+  if (desktopWindow && !desktopWindow.isDestroyed()) {
+    desktopWindow.webContents.send('desktop:command', { type: 'occlusion', occluded: desktopOccluded });
   }
 }
 
@@ -758,7 +805,7 @@ function syncAudioService() {
   if (!audioService || verifying || isQuitting) return;
   const cfg = configStore.get();
   if (isIntroBlockingServices(cfg)) return;
-  const shouldRun = Boolean(cfg.audioWave?.enabled) && desktopWindow && !desktopWindow.isDestroyed() && desktopWindow.isVisible();
+  const shouldRun = !desktopOccluded && Boolean(cfg.audioWave?.enabled) && desktopWindow && !desktopWindow.isDestroyed() && desktopWindow.isVisible();
   if (shouldRun) audioService.start();
   else audioService.stop();
 }
@@ -767,7 +814,7 @@ function syncMediaService() {
   if (!mediaService || verifying || isQuitting) return;
   const cfg = configStore.get();
   if (isIntroBlockingServices(cfg)) return;
-  const shouldRun = cfg.lyricsWheel?.enabled !== false && desktopWindow && !desktopWindow.isDestroyed() && desktopWindow.isVisible();
+  const shouldRun = !desktopOccluded && cfg.lyricsWheel?.enabled !== false && desktopWindow && !desktopWindow.isDestroyed() && desktopWindow.isVisible();
   if (shouldRun) mediaService.start();
   else mediaService.stop();
 }
@@ -777,7 +824,10 @@ function syncTaskbarService() {
   const cfg = configStore.get();
   const shouldRun = Boolean(cfg.dock?.visible) && (cfg.dock?.syncTaskbar !== false || cfg.dock?.hideOnMaximized !== false);
   if (shouldRun) taskbarService.start();
-  else taskbarService.stop();
+  else {
+    taskbarService.stop();
+    syncDesktopOcclusion();
+  }
 }
 
 function broadcastConfig(cfg) {
@@ -897,15 +947,18 @@ function setupGlobalShortcuts() {
 }
 
 function startRunningProcessPolling() {
+  // Only falls back to tasklist.exe every 25s if the user explicitly disables TaskbarSync;
+  // when syncTaskbar is enabled (default), running indicators come straight from TaskbarSync at 0 extra CPU!
   const poll = async () => {
     if (!dockWindow || dockWindow.isDestroyed() || !dockWindow.isVisible() || isQuitting) return;
+    if (configStore.get().dock?.syncTaskbar !== false) return;
     try {
       const running = await getRunningProcessNames();
       dockWindow.webContents.send('dock:running-updated', Array.from(running));
     } catch {}
   };
-  setTimeout(poll, 2200);
-  runningPollTimer = setInterval(poll, 3500);
+  setTimeout(poll, 3200);
+  runningPollTimer = setInterval(poll, 25000);
 }
 
 function quitCleanly() {
@@ -928,6 +981,9 @@ function quitCleanly() {
   } catch {}
   try {
     taskbarService?.stop();
+  } catch {}
+  try {
+    nativeHost?.stop();
   } catch {}
   try {
     tray?.destroy();
@@ -1102,7 +1158,6 @@ function registerIpcHandlers() {
   });
 
   const inFlightToggleHwnds = new Set();
-  const recentMinimizeFxAt = new Map();
 
   ipcMain.handle('dock:toggle-window-fx', async (_, payload) => {
     const { itemId, hwnd, clientX, clientY, iconSize, iconUrl, forceRestore } = payload || {};
@@ -1214,7 +1269,7 @@ function registerIpcHandlers() {
     const snapUrl = info.captured && info.snapDataUrl ? info.snapDataUrl : null;
     if (liveRect) {
       windowSnapCache.set(hwnd, { rect: liveRect, snapUrl });
-      if (windowSnapCache.size > 16) {
+      if (windowSnapCache.size > 10) {
         const firstKey = windowSnapCache.keys().next().value;
         windowSnapCache.delete(firstKey);
       }
@@ -1451,7 +1506,7 @@ function registerIpcHandlers() {
     const freshSnapUrl = preSnap && Date.now() - preSnap.ts < 5000 ? preSnap.snapDataUrl : null;
     if (freshSnapUrl) preSnapCache.delete(hwnd);
     windowSnapCache.set(hwnd, { rect: liveRect, snapUrl: freshSnapUrl || prevCached?.snapUrl || null });
-    if (windowSnapCache.size > 16) {
+    if (windowSnapCache.size > 10) {
       const firstKey = windowSnapCache.keys().next().value;
       windowSnapCache.delete(firstKey);
     }
@@ -2077,6 +2132,7 @@ function registerIpcHandlers() {
       }
     }
     mode = next;
+    syncDesktopOcclusion();
   });
   ipcMain.on('desktop:toggle-hub', () => toggleDesktopHub());
   ipcMain.on('desktop:toggle-shelf-chest', (_, pos) => {
@@ -2349,8 +2405,14 @@ app.whenReady().then(async () => {
   desktopScanner = new DesktopScanner(app, iconService, configStore);
   trashCleanerService = new TrashCleanerService(app, iconService, INSTALL_ROOT);
   cleanupStaleWindowSnaps();
+  const mediaCoverDir = path.join(app.getPath('userData'), 'media-covers');
+  fs.mkdirSync(mediaCoverDir, { recursive: true });
+  nativeHost = new NativeHost(NATIVE_ROOT, iconService.cacheDir, mediaCoverDir);
+  if (!verifying && nativeHost.isAvailable()) nativeHost.start();
+
   audioService = new AudioService(NATIVE_ROOT, (frame) => {
     if (
+      !desktopOccluded &&
       desktopWindow &&
       !desktopWindow.isDestroyed() &&
       desktopWindow.isVisible() &&
@@ -2358,12 +2420,12 @@ app.whenReady().then(async () => {
     ) {
       desktopWindow.webContents.send('audio:frame', frame);
     }
-  });
+  }, nativeHost);
   mediaService = new MediaService(app, NATIVE_ROOT, (st) => {
     if (desktopWindow && !desktopWindow.isDestroyed()) {
       desktopWindow.webContents.send('media:state', st);
     }
-  });
+  }, nativeHost);
   let dockSyncTimer = null;
   const scheduleDockSync = (delay = 40) => {
     clearTimeout(dockSyncTimer);
@@ -2375,6 +2437,8 @@ app.whenReady().then(async () => {
     iconService.cacheDir,
     (groups) => {
       scheduleDockSync(40);
+      pruneClosedWindowCaches(groups);
+      syncDesktopOcclusion();
       const curActive = groups?.find((g) => g.isActive)?.activeHwnd || null;
       if (curActive !== lastActiveTaskbarHwnd) {
         lastActiveTaskbarHwnd = curActive;
@@ -2427,7 +2491,8 @@ app.whenReady().then(async () => {
     },
     (reqEvt) => {
       global.__playExternalMinimizeFx?.(reqEvt, { preHideIntercept: true });
-    }
+    },
+    nativeHost
   );
   syncTaskbarService();
 
@@ -2460,6 +2525,7 @@ app.on('before-quit', () => {
   try { mediaService?.stop(); } catch {}
   try { taskbarService?.stop(); } catch {}
   session('exit');
+  try { nativeHost?.stop(); } catch {}
 });
 
 app.on('will-quit', () => {
