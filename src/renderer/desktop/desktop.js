@@ -65,6 +65,17 @@
   const spotlightInput = document.getElementById('spotlight-input');
   const spotlightResults = document.getElementById('spotlight-results');
 
+  const chestStage = document.getElementById('chest-stage');
+  const chestBurst = document.getElementById('chest-burst');
+  const chestTrayWrap = document.getElementById('chest-tray-wrap');
+  const chestViewport = document.getElementById('chest-viewport');
+  const chestTrack = document.getElementById('chest-track');
+  const chestPrevBtn = document.getElementById('chest-prev-btn');
+  const chestNextBtn = document.getElementById('chest-next-btn');
+  const chestPager = document.getElementById('chest-pager');
+  const chestDots = document.getElementById('chest-dots');
+  const chestHint = document.getElementById('chest-hint');
+
   const settingsBackdrop = document.getElementById('settings-backdrop');
   const newboxBackdrop = document.getElementById('newbox-backdrop');
   const recycleBackdrop = document.getElementById('recycle-backdrop');
@@ -106,6 +117,7 @@
   let audioWaveCtrl = null;
   let lyricsWheelCtrl = null;
   let recycleModalCtrl = null;
+  let chestCarouselCtrl = null;
   let revealBoxesTimer = null;
   let backdropActive = false;
   let backdropAnims = [];
@@ -249,12 +261,36 @@
   const modalOverlays = [expandedBackdrop, settingsBackdrop, spotlightBackdrop, newboxBackdrop, recycleBackdrop];
   const overlays = [...modalOverlays, contextMenu];
   const modalOpen = () => modalOverlays.some(el => !el.classList.contains('hidden'));
+  const chestOpen = () => Boolean(chestCarouselCtrl?.isOpen());
   const menuOpen = () => !contextMenu.classList.contains('hidden');
-  const dialogOpen = () => overlays.some(el => !el.classList.contains('hidden'));
+  const dialogOpen = () => overlays.some(el => !el.classList.contains('hidden')) || chestOpen();
+
+  function getOrganizeMode() {
+    return state.config?.organizeMode || 'default';
+  }
+
+  function retractAllEdgeBoxes(delayMs = 120) {
+    if (getOrganizeMode() !== 'edge-peek') return;
+    for (const el of boxesContainer.querySelectorAll('.glass-box.edge-box.is-edge-open')) {
+      clearTimeout(el._edgeCloseTimer);
+      clearTimeout(el._edgeShapeTimer);
+      el._edgeCloseTimer = setTimeout(() => {
+        if (dragging || menuOpen() || modalOpen()) return;
+        const r = el.getBoundingClientRect();
+        if (pointer.x >= r.left - 4 && pointer.x <= r.right + 4 && pointer.y >= r.top - 4 && pointer.y <= r.bottom + 4) {
+          return;
+        }
+        el.classList.remove('is-edge-open');
+        el._edgeShapeTimer = setTimeout(() => {
+          if (!el.classList.contains('is-edge-open')) syncSurface();
+        }, 350);
+      }, delayMs);
+    }
+  }
 
   function hitTest() {
     const hit = document.elementFromPoint(pointer.x, pointer.y);
-    const ignore = !dragging && !modalOpen() && !menuOpen() && !hit?.closest('.interactive-surface');
+    const ignore = !dragging && !modalOpen() && !chestOpen() && !menuOpen() && !hit?.closest('.interactive-surface');
     if (ignore !== state.lastIgnoreMouse) {
       state.lastIgnoreMouse = ignore;
       api.setIgnoreMouse(ignore);
@@ -264,6 +300,7 @@
   function syncSurface() {
     if (!entered) return;
     const isModal = modalOpen();
+    const isChest = !isModal && chestOpen();
     if (isModal) {
       clearTimeout(revealBoxesTimer);
       finishReveal?.();
@@ -271,19 +308,57 @@
     }
     const mode = isModal
       ? 'dialog'
-      : dragging
-        ? 'drag'
-        : finishIntro
-          ? 'intro'
-          : finishReveal || document.body.classList.contains('modal-open')
-            ? 'reveal'
-            : menuOpen()
-              ? 'menu'
-              : 'rest';
+      : isChest
+        ? 'chest'
+        : dragging
+          ? 'drag'
+          : finishIntro
+            ? 'intro'
+            : finishReveal || document.body.classList.contains('modal-open')
+              ? 'reveal'
+              : menuOpen()
+                ? 'menu'
+                : 'rest';
     const rects = [];
     if (mode === 'rest') {
-      const restEls = [...boxesContainer.children, lyricsWheelWidget, audioWaveWidget, toastEl, contextMenu];
-      for (const el of restEls) {
+      const orgMode = getOrganizeMode();
+      if (orgMode !== 'dock-chest') {
+        for (const el of boxesContainer.children) {
+          if (!el || el.classList.contains('hidden')) continue;
+          if (orgMode === 'edge-peek' && el.classList.contains('edge-box')) {
+            const side = el.dataset.edgeSide || 'left';
+            const isOpen = el.classList.contains('is-edge-open');
+            const y = Math.max(0, Math.round(el.offsetTop - (isOpen ? 10 : 6)));
+            const h = Math.round(el.offsetHeight + (isOpen ? 20 : 12));
+            if (isOpen) {
+              const w = Math.round(el.offsetWidth + 16);
+              rects.push({
+                x: side === 'right' ? Math.max(0, innerWidth - w) : 0,
+                y,
+                width: w,
+                height: h,
+              });
+            } else {
+              const peekHitW = 48;
+              rects.push({
+                x: side === 'right' ? Math.max(0, innerWidth - peekHitW) : 0,
+                y,
+                width: peekHitW,
+                height: h,
+              });
+            }
+          } else {
+            rects.push({
+              x: Math.round(el.offsetLeft - 14),
+              y: Math.round(el.offsetTop - 14),
+              width: Math.round(el.offsetWidth + 28),
+              height: Math.round(el.offsetHeight + 28),
+            });
+          }
+        }
+      }
+      const extraEls = [lyricsWheelWidget, audioWaveWidget, toastEl, contextMenu];
+      for (const el of extraEls) {
         if (!el || el.classList.contains('hidden')) continue;
         const r = el === toastEl || el === contextMenu ? el.getBoundingClientRect() : null;
         rects.push({
@@ -308,10 +383,20 @@
         const anchorId = lastClosedBoxId;
         lastClosedBoxId = null;
         document.body.classList.remove('modal-open');
-        finishReveal = Shelves.revealFromEdges(boxesContainer, anchorId, () => {
-          finishReveal = null;
-          syncSurface();
-        }, audioWaveWidget);
+        const orgMode = getOrganizeMode();
+        if (orgMode === 'default') {
+          finishReveal = Shelves.revealFromEdges(boxesContainer, anchorId, () => {
+            finishReveal = null;
+            syncSurface();
+          }, audioWaveWidget);
+        } else {
+          // In edge-peek / dock-chest modes, do not override edge-tab transforms
+          if (orgMode === 'edge-peek') retractAllEdgeBoxes(40);
+          finishReveal = Shelves.revealFromEdges({ children: [] }, null, () => {
+            finishReveal = null;
+            syncSurface();
+          }, audioWaveWidget);
+        }
         syncSurface();
       }, 55);
     }
@@ -342,18 +427,33 @@
   const dots = '<svg viewBox="0 0 20 20" fill="currentColor"><circle cx="4" cy="10" r="1.45"/><circle cx="10" cy="10" r="1.45"/><circle cx="16" cy="10" r="1.45"/></svg>';
   let draggingItemPayload = null;
 
-  function renderBoxes(added = new Set()) {
+  function renderBoxes(added = new Set(), { animateEdgeTuck = false } = {}) {
     if (!state.scan) return;
     const cfg = state.config;
-    const layout = Shelves.layout(state.scan.boxes, cfg, page);
+    const orgMode = getOrganizeMode();
+    document.body.dataset.organizeMode = orgMode;
+
+    if (orgMode === 'dock-chest') {
+      boxesContainer.replaceChildren();
+      chestCarouselCtrl?.refresh();
+      syncSurface();
+      return;
+    }
+
+    const isEdgePeek = orgMode === 'edge-peek';
+    const layout = isEdgePeek
+      ? Shelves.edgeLayout(state.scan.boxes, cfg)
+      : Shelves.layout(state.scan.boxes, cfg, page);
     page = layout.page;
     const scroll = new Map(Array.from(boxesContainer.children, el =>
-      [el.dataset.boxId, el.querySelector('.shelf-grid').scrollTop]));
+      [el.dataset.boxId, el.querySelector('.shelf-grid')?.scrollTop || 0]));
     boxesContainer.replaceChildren();
-    for (const { box, width, height, cols, cell, header, x, y } of layout.result) {
+    for (const itemLayout of layout.result) {
+      const { box, width, height, cols, cell, header, x, y, edgeSide } = itemLayout;
       const el = document.createElement('article');
-      el.className = 'glass-box interactive-surface';
+      el.className = 'glass-box interactive-surface' + (isEdgePeek ? ' edge-box edge-' + edgeSide : '');
       el.dataset.boxId = box.id;
+      if (isEdgePeek) el.dataset.edgeSide = edgeSide;
       el.classList.toggle('is-expanding-source', state.activeBoxId === box.id);
       el.style.width = width + 'px';
       el.style.height = height + 'px';
@@ -362,11 +462,19 @@
       el.style.setProperty('--head', header + 'px');
       el.style.setProperty('--tint', box.accent);
       Shelves.place(el, x, y);
-      el.innerHTML = '<div class="sample"></div><div class="box-header">' +
+      el.innerHTML = '<div class="sample"></div>' +
+        (isEdgePeek
+          ? '<div class="edge-peek-tab" aria-hidden="true">' +
+              '<span class="edge-tab-dot"></span>' +
+              '<span class="edge-tab-title">' + escapeHtml(box.name) + '</span>' +
+              '<span class="edge-tab-count">' + box.items.length + '</span>' +
+            '</div>'
+          : '') +
+        '<div class="box-header">' +
         '<i class="symbol">' + (CATEGORY_SVGS[box.icon] || CATEGORY_SVGS.star) + '</i>' +
         '<h2>' + escapeHtml(box.name) + '</h2><span class="number">' + box.items.length + '</span>' +
         '<span class="spacer"></span>' +
-        (layout.pages > 1 ? '<button class="next" title="下一页分组">' + (page + 1) + '/' + layout.pages + ' ›</button>' : '') +
+        (!isEdgePeek && layout.pages > 1 ? '<button class="next" title="下一页分组">' + (page + 1) + '/' + layout.pages + ' ›</button>' : '') +
         '<button class="add-cat" title="新建自定义分类栏">' + plusGlyph + '</button>' +
         '<button class="more" title="分类管理与设置">' + dots + '</button>' +
         '<button class="expand" title="扩散到屏幕中央展开">' + expandGlyph + '</button></div>' +
@@ -378,7 +486,6 @@
         const tile = document.createElement('button');
         tile.className = 'shelf-item';
         tile.draggable = true;
-        tile.title = item.name + '\n' + (cfg.singleClickOpen ? '单击打开' : '双击打开') + ' · 可拖拽至自定义分类栏 · 右键管理';
         tile.innerHTML = '<img draggable="false" alt="" src="' + (item.iconUrl || FALLBACK_ITEM_SVG) + '"><span>' + escapeHtml(item.name) + '</span>';
         tile.onclick = e => {
           e.stopPropagation();
@@ -419,6 +526,10 @@
           e.preventDefault();
           e.dataTransfer.dropEffect = 'copy';
           el.classList.add('drop-target');
+          if (isEdgePeek && !el.classList.contains('is-edge-open')) {
+            el.classList.add('is-edge-open');
+            syncSurface();
+          }
         }
       });
       el.addEventListener('dragleave', e => {
@@ -426,7 +537,9 @@
       });
       el.addEventListener('drop', async e => {
         el.classList.remove('drop-target');
-        const externalFiles = Array.from(e.dataTransfer?.files || []).map(f => f.path).filter(Boolean);
+        const externalFiles = Array.from(e.dataTransfer?.files || [])
+          .map(f => (api.getFilePath ? api.getFilePath(f) : f?.path))
+          .filter(Boolean);
         if (box.isCustom && externalFiles.length > 0 && !draggingItemPayload) {
           e.preventDefault();
           await api.addItemsToCustomBox(box.id, externalFiles);
@@ -451,7 +564,14 @@
       });
 
       const expand = () => openBoxWithDiffusionAnimation(box.id, el);
-      el.onclick = () => { if (!el.dataset.moved) expand(); };
+      el.onclick = () => {
+        if (isEdgePeek && !el.classList.contains('is-edge-open')) {
+          el.classList.add('is-edge-open');
+          syncSurface();
+          return;
+        }
+        if (!el.dataset.moved) expand();
+      };
       el.querySelector('.next')?.addEventListener('click', e => {
         e.stopPropagation();
         page = (page + 1) % layout.pages;
@@ -479,6 +599,19 @@
         }
         items.push(
           { divider: true },
+          {
+            label: (orgMode === 'default' ? '✓ ' : '') + '整理模式：默认显示',
+            onClick: () => api.updateConfig({ organizeMode: 'default' }),
+          },
+          {
+            label: (orgMode === 'edge-peek' ? '✓ ' : '') + '整理模式：半隐藏（边缘悬停）',
+            onClick: () => api.updateConfig({ organizeMode: 'edge-peek' }),
+          },
+          {
+            label: (orgMode === 'dock-chest' ? '✓ ' : '') + '整理模式：全隐藏（Dock 文件管理集）',
+            onClick: () => api.updateConfig({ organizeMode: 'dock-chest' }),
+          },
+          { divider: true },
           { label: '搜索桌面项目', onClick: openSpotlight },
           { label: '自动排列分组', onClick: resetLayout },
           { label: '重播归类动画', onClick: replay },
@@ -490,20 +623,58 @@
       el.oncontextmenu = menu;
       el.addEventListener('pointermove', e => {
         if (dragging) return;
-        el.style.setProperty('--mx', (e.clientX - el.offsetLeft) + 'px');
-        el.style.setProperty('--my', (e.clientY - el.offsetTop) + 'px');
+        const r = el.getBoundingClientRect();
+        el.style.setProperty('--mx', (e.clientX - r.left) + 'px');
+        el.style.setProperty('--my', (e.clientY - r.top) + 'px');
       });
       el.querySelector('.more').onclick = menu;
-      Shelves.drag(el, {
-        start() { dragging = true; syncSurface(); },
-        end(pos) {
-          dragging = false;
-          api.updateConfig({ layoutMode: 'free', boxPositions: { [box.id]: pos } });
-          syncSurface();
-        }
-      });
+
+      if (isEdgePeek) {
+        // Hover over protruding edge tab smoothly slides out the full box; leaving smoothly retracts it
+        el.addEventListener('pointerenter', () => {
+          clearTimeout(el._edgeCloseTimer);
+          clearTimeout(el._edgeShapeTimer);
+          if (!el.classList.contains('is-edge-open')) {
+            el.classList.add('is-edge-open');
+            syncSurface();
+          }
+        });
+        el.addEventListener('pointerleave', () => {
+          clearTimeout(el._edgeCloseTimer);
+          clearTimeout(el._edgeShapeTimer);
+          el._edgeCloseTimer = setTimeout(() => {
+            if (dragging || menuOpen() || modalOpen()) return;
+            el.classList.remove('is-edge-open');
+            el._edgeShapeTimer = setTimeout(() => {
+              if (!el.classList.contains('is-edge-open')) syncSurface();
+            }, 350);
+          }, 230);
+        });
+      } else {
+        Shelves.drag(el, {
+          start() { dragging = true; syncSurface(); },
+          end(pos) {
+            dragging = false;
+            api.updateConfig({ layoutMode: 'free', boxPositions: { [box.id]: pos } });
+            syncSurface();
+          }
+        });
+      }
+
       boxesContainer.append(el);
       grid.scrollTop = scroll.get(box.id) || 0;
+
+      if (isEdgePeek && animateEdgeTuck && Shelves.motion()) {
+        const fromX = edgeSide === 'right' ? '0px' : '0px';
+        const toX = edgeSide === 'right' ? 'calc(100% - var(--peek-w))' : 'calc(-100% + var(--peek-w))';
+        el.animate(
+          [
+            { transform: `translate3d(${fromX}, 0, 0)`, opacity: 0.96 },
+            { transform: `translate3d(${toX}, 0, 0)`, opacity: 1 },
+          ],
+          { duration: 420, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }
+        );
+      }
     }
     syncSurface();
   }
@@ -526,6 +697,11 @@
     if (state.activeBoxId) {
       closeExpandedModal();
       setTimeout(replay, 380);
+      return;
+    }
+    if (getOrganizeMode() !== 'default') {
+      api.introComplete();
+      syncSurface();
       return;
     }
     if (page !== 0) { page = 0; renderBoxes(); }
@@ -555,11 +731,16 @@
     modalSearchInput.value = '';
 
     // Capture original box geometry BEFORE hiding boxes & elevating window to top
-    const srcRect = sourceEl.getBoundingClientRect();
+    const isDomEl = sourceEl && typeof sourceEl.getBoundingClientRect === 'function';
+    const srcRect = isDomEl
+      ? sourceEl.getBoundingClientRect()
+      : (sourceEl && Number.isFinite(sourceEl.left)
+          ? sourceEl
+          : { left: innerWidth / 2 - 160, top: innerHeight / 2 - 180, width: 320, height: 360 });
 
     // Populate centered modal content
     populateExpandedModal(box);
-    sourceEl.classList.add('is-expanding-source');
+    if (isDomEl) sourceEl.classList.add('is-expanding-source');
 
     // Capture real background & begin smooth frosted-glass blur bloom (0px -> 13px)
     await prepareAndShowBackdrop(420);
@@ -681,7 +862,15 @@
         state.isAnimatingModal = false;
       });
     } else {
-      backdropDone.then(() => {
+      const anim = expandedModal.animate(
+        [
+          { transform: 'scale(1)', opacity: 1 },
+          { transform: 'scale(0.92) translateY(14px)', opacity: 0 },
+        ],
+        { duration: Shelves.motion() ? 240 : 1, easing: 'cubic-bezier(0.32, 0.72, 0, 1)', fill: 'forwards' }
+      );
+      Promise.all([anim.finished.catch(() => {}), backdropDone]).then(() => {
+        anim.cancel();
         lastClosedBoxId = state.activeBoxId;
         expandedBackdrop.classList.add('hidden');
         state.activeBoxId = null;
@@ -730,7 +919,6 @@
       tile.className = 'item-tile';
       if (state.selectedItemId === item.id) tile.classList.add('selected');
       tile.style.animationDelay = `${Math.min(idx * 14, 240)}ms`;
-      tile.title = `${item.name}\n${item.path}`;
 
       if (state.modalListView) {
         tile.innerHTML = `
@@ -863,6 +1051,7 @@
     if (contextMenu.classList.contains('hidden')) return;
     contextMenu.classList.add('hidden');
     syncSurface();
+    retractAllEdgeBoxes(140);
   }
 
   /* === Spotlight Search === */
@@ -939,9 +1128,22 @@
     closeOverlaySmoothly(settingsBackdrop, document.getElementById('settings-dialog'));
   }
 
+  const ORGANIZE_MODE_DESCS = {
+    default: '默认在桌面完整显示所有磨砂分类框。',
+    'edge-peek': '分类框全部嵌入屏幕边缘，仅露出分类名标签；鼠标悬停标签即顺滑展开，移走自动收回。',
+    'dock-chest': '隐藏桌面分类框，并在 Dock 回收站左侧新增「文件管理集」；点击如开箱般吐出分类框（一次显示 3 个，滑轮/拖动左右浏览，点空白处关闭）。',
+  };
+
   function syncSettingsUI() {
     const cfg = state.config;
     if (!cfg) return;
+
+    const orgMode = cfg.organizeMode || 'default';
+    document.querySelectorAll('#setting-organize-mode .seg-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.val === orgMode);
+    });
+    const orgDesc = document.getElementById('organize-mode-desc');
+    if (orgDesc) orgDesc.textContent = ORGANIZE_MODE_DESCS[orgMode] || ORGANIZE_MODE_DESCS.default;
 
     document.querySelectorAll('#setting-theme-group .seg-btn').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.val === cfg.theme);
@@ -1042,9 +1244,16 @@
         e.preventDefault();
       }
     }, true);
-    window.addEventListener('blur', hideContextMenu);
+    window.addEventListener('blur', () => {
+      hideContextMenu();
+      retractAllEdgeBoxes(90);
+    });
+    document.addEventListener('pointerleave', () => retractAllEdgeBoxes(180));
     document.addEventListener('visibilitychange', () => {
-      if (document.hidden) hideContextMenu();
+      if (document.hidden) {
+        hideContextMenu();
+        retractAllEdgeBoxes(40);
+      }
     });
     window.addEventListener('resize', () => {
       finishIntro?.();
@@ -1254,6 +1463,21 @@
       if (e.target === settingsBackdrop) closeSettings();
     });
 
+    document.querySelectorAll('#setting-organize-mode .seg-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const nextMode = btn.dataset.val;
+        const prevMode = getOrganizeMode();
+        if (nextMode === prevMode) return;
+        const next = await window.glassAPI.updateConfig({ organizeMode: nextMode });
+        applyConfig(next);
+        if (nextMode !== 'dock-chest') chestCarouselCtrl?.close({ instant: true });
+        renderBoxes(new Set(), { animateEdgeTuck: nextMode === 'edge-peek' });
+        if (nextMode === 'edge-peek') showToast('已切换为「半隐藏」：分类栏已嵌入屏幕边缘，悬停标签展开');
+        else if (nextMode === 'dock-chest') showToast('已切换为「全隐藏」：点击 Dock 回收站左侧「文件管理集」打开');
+        else showToast('已切换为「默认」桌面分类框模式');
+      });
+    });
+
     document.querySelectorAll('#setting-theme-group .seg-btn').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const next = await window.glassAPI.updateConfig({ theme: btn.dataset.val });
@@ -1313,10 +1537,19 @@
     document.getElementById('chk-dock-sync-taskbar').addEventListener('change', async (e) => {
       await window.glassAPI.updateConfig({ dock: { syncTaskbar: e.target.checked } });
     });
+    document.getElementById('btn-add-dock-shortcut')?.addEventListener('click', async () => {
+      const res = await window.glassAPI.pickDockShortcut();
+      if (!res || res.canceled) return;
+      if (res.added > 0) {
+        showToast(`已添加 ${res.added} 个快捷方式到 Dock 栏`);
+      } else {
+        showToast('所选项目已在 Dock 栏中');
+      }
+    });
     document.getElementById('btn-import-taskbar-pins').addEventListener('click', async () => {
       const res = await window.glassAPI.importTaskbarPins();
       if (res && res.added > 0) {
-        showToast(`已从 Windows 任务栏导入 ${res.added} 个固定应用到 Dock`);
+        showToast(`已从 Windows 任务栏同步 ${res.added} 个固定应用到 Dock`);
       } else {
         showToast('Windows 任务栏固定应用已全部同步在 Dock 中');
       }
@@ -1487,6 +1720,8 @@
           closeCategoryDialog();
         } else if (recycleModalCtrl?.isOpen()) {
           recycleModalCtrl.close();
+        } else if (chestCarouselCtrl?.isOpen()) {
+          chestCarouselCtrl.close();
         } else if (state.activeBoxId) {
           closeExpandedModal();
         }
@@ -1601,6 +1836,77 @@
     });
     window.__lyricsWheelDemo = (opts) => lyricsWheelCtrl?.injectDemo(opts);
 
+    chestCarouselCtrl = ChestCarousel.create({
+      stageEl: chestStage,
+      burstEl: chestBurst,
+      trayWrapEl: chestTrayWrap,
+      viewportEl: chestViewport,
+      trackEl: chestTrack,
+      prevBtn: chestPrevBtn,
+      nextBtn: chestNextBtn,
+      pagerEl: chestPager,
+      dotsEl: chestDots,
+      hintEl: chestHint,
+      categorySvgs: CATEGORY_SVGS,
+      fallbackIcon: FALLBACK_ITEM_SVG,
+      escapeHtml,
+      motion: Shelves.motion,
+      getScan: () => state.scan,
+      getConfig: () => state.config,
+      onOpenItem: (item) => openItemAction(item),
+      onItemContextMenu: (x, y, item, box) => showItemContextMenu(x, y, item, box),
+      onBoxMenu: (x, y, box, cardEl) => {
+        const items = [
+          {
+            label: '聚焦展开「' + box.name + '」',
+            onClick: () => {
+              const r = cardEl.getBoundingClientRect();
+              chestCarouselCtrl.close({ instant: true });
+              openBoxWithDiffusionAnimation(box.id, r);
+            },
+          },
+          {
+            label: '+ 新建自定义分类栏',
+            onClick: () => {
+              chestCarouselCtrl.close({ instant: true });
+              openCategoryDialog(null);
+            },
+          },
+        ];
+        if (box.isCustom) {
+          items.push({
+            label: '编辑分类 / 勾选项目',
+            onClick: () => {
+              chestCarouselCtrl.close({ instant: true });
+              openCategoryDialog(box);
+            },
+          });
+          items.push({
+            label: '删除此自定义分类',
+            onClick: async () => {
+              await api.deleteCustomBox(box.id);
+              showToast(`已删除分类栏「${box.name}」（原文件不受影响）`);
+            },
+          });
+        }
+        items.push(
+          { divider: true },
+          { label: '切回默认桌面分类框', onClick: () => api.updateConfig({ organizeMode: 'default' }) },
+          { label: '切换为半隐藏（边缘悬停）', onClick: () => api.updateConfig({ organizeMode: 'edge-peek' }) },
+          { label: '桌面与 Dock 设置', onClick: () => { chestCarouselCtrl.close({ instant: true }); openSettings(); } }
+        );
+        showMenu(x, y, items);
+      },
+      onExpandBox: (boxId, rect) => openBoxWithDiffusionAnimation(boxId, rect),
+      onNewBox: () => openCategoryDialog(null),
+      onStateChange: (isOpen) => {
+        api.notifyChestState?.(isOpen);
+        syncSurface();
+      },
+      onHideContextMenu: hideContextMenu,
+      isMenuOpen: menuOpen,
+    });
+
     recycleModalCtrl = RecycleModal.create({
       api,
       prepareAndShowBackdrop,
@@ -1623,6 +1929,7 @@
       },
       closeOtherOverlays: () => {
         hideContextMenu();
+        chestCarouselCtrl?.close({ instant: true });
         settingsBackdrop.classList.add('hidden');
         spotlightBackdrop.classList.add('hidden');
         newboxBackdrop.classList.add('hidden');
@@ -1671,22 +1978,51 @@
     });
     api.onConfigUpdated(cfg => {
       const old = state.config;
+      const modeChanged = (cfg.organizeMode || 'default') !== (old?.organizeMode || 'default');
       applyConfig(cfg);
-      if (cfg.layoutMode !== old.layoutMode || cfg.dock.visible !== old.dock.visible ||
-          cfg.dock.iconSize !== old.dock.iconSize || cfg.singleClickOpen !== old.singleClickOpen) renderBoxes();
+      if (modeChanged && (cfg.organizeMode || 'default') !== 'dock-chest') {
+        chestCarouselCtrl?.close({ instant: true });
+      }
+      if (modeChanged || cfg.layoutMode !== old.layoutMode || cfg.dock.visible !== old.dock.visible ||
+          cfg.dock.iconSize !== old.dock.iconSize || cfg.singleClickOpen !== old.singleClickOpen) {
+        renderBoxes(new Set(), { animateEdgeTuck: modeChanged && cfg.organizeMode === 'edge-peek' });
+      }
+      chestCarouselCtrl?.refresh();
       syncSurface();
     });
     api.onCommand(cmd => {
       if (cmd.type === 'enter') {
         entered = true;
         document.body.classList.remove('waiting');
-        if (state.config.playIntroOnLaunch !== false || verify) replay();
-        else syncSurface();
+        if (getOrganizeMode() === 'default' && (state.config.playIntroOnLaunch !== false || verify)) {
+          // Wait 2 paint frames so Chromium finishes initial GPU upload of blurred wallpaper & icons
+          // before starting the fly-in gather animation (eliminates cold-start frame drops!)
+          requestAnimationFrame(() => requestAnimationFrame(() => replay()));
+        } else {
+          api.introComplete();
+          syncSurface();
+        }
       }
-      if (cmd.type === 'open-new-box') window.__openCategoryDialog && window.__openCategoryDialog(null);
-      if (cmd.type === 'open-spotlight') openSpotlight();
-      if (cmd.type === 'open-settings') openSettings();
-      if (cmd.type === 'open-recycle-cleaner') recycleModalCtrl?.open();
+      if (cmd.type === 'toggle-shelf-chest') {
+        hideContextMenu();
+        if (!chestCarouselCtrl?.isOpen()) {
+          if (state.activeBoxId) closeExpandedModal();
+          settingsBackdrop.classList.add('hidden');
+          spotlightBackdrop.classList.add('hidden');
+          newboxBackdrop.classList.add('hidden');
+          if (recycleModalCtrl?.isOpen()) recycleModalCtrl.close();
+          dissolveBackdrop(1);
+          document.body.classList.remove('modal-open');
+        }
+        chestCarouselCtrl?.toggle(cmd.origin);
+      }
+      if (cmd.type === 'close-shelf-chest') {
+        chestCarouselCtrl?.close();
+      }
+      if (cmd.type === 'open-new-box') { chestCarouselCtrl?.close({ instant: true }); window.__openCategoryDialog && window.__openCategoryDialog(null); }
+      if (cmd.type === 'open-spotlight') { chestCarouselCtrl?.close({ instant: true }); openSpotlight(); }
+      if (cmd.type === 'open-settings') { chestCarouselCtrl?.close({ instant: true }); openSettings(); }
+      if (cmd.type === 'open-recycle-cleaner') { chestCarouselCtrl?.close({ instant: true }); recycleModalCtrl?.open(); }
       if (cmd.type === 'hide-context-menu') hideContextMenu();
       if (cmd.type === 'replay') replay();
     });

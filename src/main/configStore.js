@@ -14,6 +14,7 @@ const DEFAULT_CONFIG = {
   hideOriginalIcons: true,
   playIntroOnLaunch: true,
   introPlayed: false,
+  organizeMode: 'default', // 'default' | 'edge-peek' | 'dock-chest'
   layoutMode: 'grid', // 'grid' | 'free'
   boxPositions: {},
   customBoxes: [], // [{ id, name, icon, accent, itemPaths: [], excludedPaths: [], matchKeywords: [], matchExts: [], exclusive: true }]

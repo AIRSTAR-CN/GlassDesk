@@ -1,5 +1,6 @@
-# Dependencies
+# Dependencies & build output
 node_modules/
+dist/
 
 # Local backups & temporary verification artifacts
 backups/
@@ -22,4 +23,5 @@ native/TaskbarSyncV7.exe
 native/TaskbarSyncV8.exe
 native/TaskbarSyncV9.exe
 native/TaskbarSyncV10.exe
+native/TaskbarSyncV11.exe
 native/MediaSession.exe

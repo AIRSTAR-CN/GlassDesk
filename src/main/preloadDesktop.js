@@ -1,6 +1,14 @@
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 contextBridge.exposeInMainWorld('glassAPI', {
+  getFilePath: (file) => {
+    try {
+      if (webUtils && typeof webUtils.getPathForFile === 'function') {
+        return webUtils.getPathForFile(file) || file?.path || '';
+      }
+    } catch {}
+    return file?.path || '';
+  },
   getInitialData: () => ipcRenderer.invoke('desktop:get-initial-data'),
   refreshDesktop: () => ipcRenderer.invoke('desktop:refresh'),
   openItem: (itemPath) => ipcRenderer.invoke('shell:open-item', itemPath),
@@ -9,6 +17,7 @@ contextBridge.exposeInMainWorld('glassAPI', {
   updateConfig: (patch) => ipcRenderer.invoke('config:update', patch),
   pickWallpaper: () => ipcRenderer.invoke('config:pick-wallpaper'),
   pinToDock: (item) => ipcRenderer.invoke('dock:pin-item', item),
+  pickDockShortcut: () => ipcRenderer.invoke('dock:pick-shortcut'),
   importTaskbarPins: () => ipcRenderer.invoke('dock:import-taskbar-pins'),
   createCustomBox: (payload) => ipcRenderer.invoke('boxes:create-custom', payload),
   updateCustomBox: (payload) => ipcRenderer.invoke('boxes:update-custom', payload),
@@ -30,6 +39,7 @@ contextBridge.exposeInMainWorld('glassAPI', {
   getMediaState: () => ipcRenderer.invoke('media:get-state'),
   controlMedia: (action) => ipcRenderer.invoke('media:control', action),
   introComplete: () => ipcRenderer.send('desktop:intro-complete'),
+  notifyChestState: (open) => ipcRenderer.send('desktop:chest-state', Boolean(open)),
   hideHub: () => ipcRenderer.send('desktop:hide'),
   quitApp: () => ipcRenderer.send('app:quit'),
 

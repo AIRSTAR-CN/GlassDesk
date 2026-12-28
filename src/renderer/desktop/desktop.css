@@ -92,8 +92,17 @@
 }
 button { font: inherit; }
 .desktop-stage, .boxes-container, .flights { position: absolute; inset: 0; pointer-events: none; }
-.flights { z-index: 80; }
-.flights img { position: absolute; left: 0; top: 0; width: 40px; height: 40px; object-fit: contain; }
+.flights { z-index: 80; contain: layout style; }
+.flights img {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 40px;
+  height: 40px;
+  object-fit: contain;
+  will-change: transform, opacity;
+  contain: layout paint style;
+}
 .glass-box {
   pointer-events: auto;
   position: absolute;
@@ -104,6 +113,7 @@ button { font: inherit; }
   text-shadow: var(--text-shadow);
   box-shadow: 0 10px 30px rgba(15, 28, 54, 0.14), 0 2px 6px rgba(15, 28, 54, 0.08);
   transition: opacity .24s, box-shadow .24s, transform .2s;
+  contain: layout paint style;
   cursor: pointer;
 }
 .sample {
@@ -116,6 +126,7 @@ button { font: inherit; }
   background-repeat: no-repeat;
   filter: var(--sample-filter);
   opacity: var(--sample-opacity);
+  will-change: transform;
   pointer-events: none;
 }
 .glass-box::before, .glass-box::after {
@@ -2364,4 +2375,371 @@ body.modal-open #lyrics-wheel-widget {
   padding: 0;
   background: transparent;
   cursor: pointer;
+}
+
+.setting-desc {
+  margin-top: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+/* =========================================================================
+ * Desktop Organize Mode 2: "半隐藏" (Edge-Peek Embedded Screen-Edge Tabs)
+ * ========================================================================= */
+body[data-organize-mode="dock-chest"] #boxes-container {
+  display: none !important;
+}
+
+.glass-box.edge-box {
+  --peek-w: 38px;
+  contain: layout paint style;
+  transition:
+    transform 0.36s cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 0.3s ease,
+    opacity 0.24s ease;
+  will-change: transform;
+}
+
+.glass-box.edge-box.edge-left {
+  border-radius: 0 22px 22px 0;
+  transform: translate3d(calc(-100% + var(--peek-w)), 0, 0);
+}
+
+.glass-box.edge-box.edge-right {
+  border-radius: 22px 0 0 22px;
+  transform: translate3d(calc(100% - var(--peek-w)), 0, 0);
+}
+
+.glass-box.edge-box.is-edge-open {
+  z-index: 8;
+  transform: translate3d(0, 0, 0);
+  box-shadow:
+    0 18px 46px rgba(15, 28, 54, 0.22),
+    0 4px 14px rgba(15, 28, 54, 0.10);
+}
+
+/* Hide inner body smoothly when tucked into edge; fade cleanly in when expanded */
+.glass-box.edge-box .box-header,
+.glass-box.edge-box .shelf-grid {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.22s ease;
+}
+
+.glass-box.edge-box .box-header {
+  cursor: pointer;
+}
+
+.glass-box.edge-box.is-edge-open .box-header,
+.glass-box.edge-box.is-edge-open .shelf-grid {
+  opacity: 1;
+  pointer-events: auto;
+  transition: opacity 0.24s ease 0.08s;
+}
+
+/* Protruding frosted glass category tab strip */
+.edge-peek-tab {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: var(--peek-w);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 12px 4px;
+  z-index: 3;
+  opacity: 1;
+  transition: opacity 0.2s ease 0.06s, background 0.2s ease;
+  user-select: none;
+}
+
+.glass-box.edge-box.edge-left .edge-peek-tab {
+  right: 0;
+  border-left: 1px solid rgba(255, 255, 255, 0.16);
+}
+
+.glass-box.edge-box.edge-right .edge-peek-tab {
+  left: 0;
+  border-right: 1px solid rgba(255, 255, 255, 0.16);
+}
+
+.glass-box.edge-box.is-edge-open .edge-peek-tab {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.14s ease;
+}
+
+.edge-tab-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--tint, #4F8BFF);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--tint, #4F8BFF) 72%, white);
+  flex-shrink: 0;
+}
+
+.edge-tab-title {
+  writing-mode: vertical-rl;
+  text-orientation: upright;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 2px;
+  line-height: 1.15;
+  color: var(--text-primary);
+  text-shadow: var(--text-shadow);
+  max-height: calc(100% - 46px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.edge-tab-count {
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+  background: rgba(255, 255, 255, 0.26);
+  padding: 1px 5px;
+  border-radius: 999px;
+  line-height: 1.35;
+  flex-shrink: 0;
+}
+
+[data-theme="dark-frost"] .edge-tab-count {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+/* =========================================================================
+ * Desktop Organize Mode 3: "全隐藏" Dock Chest ("文件管理集") 3-Card Carousel
+ * ========================================================================= */
+.chest-stage {
+  position: fixed;
+  inset: 0;
+  z-index: 44;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  padding-bottom: var(--chest-bottom, 136px);
+  pointer-events: auto;
+  background: transparent;
+}
+
+.chest-stage.hidden {
+  display: none !important;
+}
+
+.chest-burst {
+  position: fixed;
+  width: 112px;
+  height: 112px;
+  border-radius: 50%;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.85) 0%, rgba(125, 211, 252, 0.44) 42%, rgba(56, 189, 248, 0) 74%);
+  box-shadow: 0 0 36px rgba(125, 211, 252, 0.55);
+  z-index: 1;
+}
+
+.chest-tray-wrap {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  pointer-events: none;
+}
+
+.chest-viewport {
+  position: relative;
+  overflow: hidden;
+  padding: 18px;
+  pointer-events: auto;
+  cursor: grab;
+  user-select: none;
+  contain: layout paint;
+}
+
+.chest-viewport.is-dragging {
+  cursor: grabbing;
+}
+
+.chest-track {
+  display: flex;
+  align-items: stretch;
+  gap: var(--chest-gap, 20px);
+  will-change: transform;
+  transform: translate3d(0, 0, 0);
+}
+
+/* Pure GPU-composited frosted glass cards (zero per-frame backdrop-filter / mask-image readback!) */
+.glass-box.chest-card {
+  position: relative !important;
+  left: auto !important;
+  top: auto !important;
+  flex: 0 0 var(--chest-card-w, 320px);
+  width: var(--chest-card-w, 320px);
+  height: var(--chest-card-h, 380px);
+  border-radius: 24px;
+  contain: layout paint style;
+  box-shadow:
+    0 18px 42px rgba(15, 28, 54, 0.20),
+    0 4px 12px rgba(15, 28, 54, 0.10);
+  cursor: default;
+  transition: box-shadow 0.2s ease;
+}
+
+[data-theme="light-frost"] .glass-box.chest-card::before {
+  background-color: rgba(238, 244, 252, 0.82);
+}
+
+[data-theme="crystal-frost"] .glass-box.chest-card::before {
+  background-color: rgba(24, 38, 60, 0.84);
+}
+
+[data-theme="dark-frost"] .glass-box.chest-card::before {
+  background-color: rgba(15, 21, 33, 0.88);
+}
+
+.glass-box.chest-card:hover {
+  box-shadow:
+    0 24px 56px rgba(15, 28, 54, 0.28),
+    0 6px 16px rgba(15, 28, 54, 0.14);
+}
+
+.glass-box.chest-card .box-header {
+  cursor: grab;
+}
+
+.glass-box.chest-card .box-header:active {
+  cursor: grabbing;
+}
+
+.glass-box.chest-card .shelf-grid {
+  height: calc(100% - var(--head, 48px));
+  padding-bottom: 10px;
+}
+
+.chest-empty-card {
+  width: 320px;
+  height: 180px;
+  border-radius: 24px;
+  display: grid;
+  place-items: center;
+  background: var(--glass-modal-bg);
+  backdrop-filter: blur(24px);
+  border: 1px solid var(--rim);
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.chest-nav-btn {
+  pointer-events: auto;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  border: 1px solid var(--rim-top);
+  background: rgba(242, 247, 255, 0.68);
+  backdrop-filter: blur(18px) saturate(1.4);
+  -webkit-backdrop-filter: blur(18px) saturate(1.4);
+  color: #16243d;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  box-shadow: 0 8px 24px rgba(15, 28, 54, 0.18);
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), background 0.18s ease, opacity 0.2s ease;
+}
+
+[data-theme="dark-frost"] .chest-nav-btn,
+[data-theme="crystal-frost"] .chest-nav-btn {
+  background: rgba(24, 36, 56, 0.74);
+  color: #f4f8ff;
+}
+
+.chest-nav-btn svg {
+  width: 20px;
+  height: 20px;
+}
+
+.chest-nav-btn:hover:not(:disabled) {
+  transform: scale(1.1);
+  background: rgba(255, 255, 255, 0.88);
+}
+
+[data-theme="dark-frost"] .chest-nav-btn:hover:not(:disabled),
+[data-theme="crystal-frost"] .chest-nav-btn:hover:not(:disabled) {
+  background: rgba(42, 62, 94, 0.88);
+}
+
+.chest-nav-btn:active:not(:disabled) {
+  transform: scale(0.94);
+}
+
+.chest-nav-btn:disabled {
+  opacity: 0.28;
+  cursor: default;
+}
+
+.chest-nav-btn.hidden {
+  display: none;
+}
+
+.chest-pager {
+  position: relative;
+  z-index: 2;
+  margin-top: 4px;
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: rgba(240, 246, 255, 0.66);
+  backdrop-filter: blur(18px) saturate(1.4);
+  -webkit-backdrop-filter: blur(18px) saturate(1.4);
+  border: 1px solid var(--rim);
+  box-shadow: 0 8px 22px rgba(15, 28, 54, 0.14);
+  pointer-events: auto;
+}
+
+[data-theme="dark-frost"] .chest-pager,
+[data-theme="crystal-frost"] .chest-pager {
+  background: rgba(20, 31, 49, 0.72);
+}
+
+.chest-dots {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.chest-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  border: none;
+  padding: 0;
+  background: rgba(24, 42, 74, 0.28);
+  cursor: pointer;
+  transition: width 0.24s cubic-bezier(0.22, 1, 0.36, 1), background 0.2s ease;
+}
+
+[data-theme="dark-frost"] .chest-dot,
+[data-theme="crystal-frost"] .chest-dot {
+  background: rgba(255, 255, 255, 0.32);
+}
+
+.chest-dot.active {
+  width: 22px;
+  background: #3b82f6;
+}
+
+.chest-hint {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  white-space: nowrap;
 }

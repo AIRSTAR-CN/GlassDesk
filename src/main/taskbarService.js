@@ -1,6 +1,6 @@
 const fs = require('fs');
 const path = require('path');
-const { spawn } = require('child_process');
+const { spawn, execFileSync } = require('child_process');
 
 function normalizeExeKey(win) {
   if (win.isRecycleBin) return 'special:recyclebin';
@@ -58,63 +58,125 @@ function groupWindowsByApp(windows) {
 }
 
 /**
- * Read Windows 11 Taskbar pinned shortcuts (read-only) from:
- * %APPDATA%\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar
+ * Read ALL Windows 11 Taskbar pinned apps (read-only):
+ * Uses TaskbarSyncV12.exe --taskbar-pins to parse Taskband\Favorites PIDLs + User Pinned\TaskBar
+ * + ImplicitAppShortcuts (capturing classic .lnk, Wallpaper Engine, Outlook, 截图工具, ChatGPT, etc.!).
  */
-function readWindowsTaskbarPinnedApps(electronShell) {
-  const dir = path.join(
+function readWindowsTaskbarPinnedApps(electronShell, projectRoot) {
+  const results = [];
+  const seenPaths = new Set();
+
+  const exePath = projectRoot ? path.join(projectRoot, 'native', 'TaskbarSyncV12.exe') : '';
+  if (exePath && fs.existsSync(exePath)) {
+    try {
+      const rawOut = execFileSync(exePath, ['--taskbar-pins'], {
+        windowsHide: true,
+        encoding: 'utf8',
+        timeout: 3500,
+        maxBuffer: 2 * 1024 * 1024,
+      });
+      const parsed = JSON.parse(String(rawOut || '[]').trim() || '[]');
+      if (Array.isArray(parsed)) {
+        for (const row of parsed) {
+          if (!row || !row.path) continue;
+          const fullPath = String(row.path).trim();
+          const low = fullPath.toLowerCase();
+          if (!fullPath || seenPaths.has(low)) continue;
+          seenPaths.add(low);
+
+          let targetPath = fullPath;
+          let processName = '';
+          const isUwp = Boolean(row.isUwp) || fullPath.toLowerCase().startsWith('shell:appsfolder\\');
+          if (!isUwp && path.extname(fullPath).toLowerCase() === '.lnk') {
+            try {
+              const link = electronShell.readShortcutLink(fullPath);
+              if (link && link.target && fs.existsSync(link.target)) {
+                targetPath = link.target;
+                processName = path.basename(link.target).toLowerCase();
+              }
+            } catch {}
+          } else if (!isUwp && path.extname(fullPath).toLowerCase() === '.exe') {
+            processName = path.basename(fullPath).toLowerCase();
+          }
+
+          results.push({
+            id: `tb-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            name: String(row.name || path.basename(fullPath, path.extname(fullPath))),
+            path: fullPath,
+            targetPath,
+            processName,
+            aumid: row.aumid || '',
+            isUwp,
+            fallbackIcon: 'app',
+          });
+        }
+      }
+    } catch {}
+  }
+
+  if (results.length > 0) return results;
+
+  // Fallback: scan User Pinned\TaskBar + ImplicitAppShortcuts .lnk files directly
+  const pinnedRoot = path.join(
     process.env.APPDATA || '',
     'Microsoft',
     'Internet Explorer',
     'Quick Launch',
-    'User Pinned',
-    'TaskBar'
+    'User Pinned'
   );
-  if (!dir || !fs.existsSync(dir)) return [];
-
-  const results = [];
-  let entries = [];
-  try {
-    entries = fs.readdirSync(dir, { withFileTypes: true });
-  } catch {
-    return [];
-  }
-
-  for (const ent of entries) {
-    if (!ent.isFile()) continue;
-    const ext = path.extname(ent.name).toLowerCase();
-    if (ext !== '.lnk') continue;
-    const fullPath = path.join(dir, ent.name);
-    const displayName = ent.name.slice(0, -ext.length);
-    let targetPath = fullPath;
-    let processName = '';
+  const dirs = [path.join(pinnedRoot, 'TaskBar')];
+  const impDir = path.join(pinnedRoot, 'ImplicitAppShortcuts');
+  if (fs.existsSync(impDir)) {
     try {
-      const link = electronShell.readShortcutLink(fullPath);
-      if (link && link.target && fs.existsSync(link.target)) {
-        targetPath = link.target;
-        processName = path.basename(link.target).toLowerCase();
+      for (const sub of fs.readdirSync(impDir, { withFileTypes: true })) {
+        if (sub.isDirectory()) dirs.push(path.join(impDir, sub.name));
       }
     } catch {}
-    results.push({
-      id: `tb-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      name: displayName,
-      path: fullPath,
-      targetPath,
-      processName,
-      fallbackIcon: 'app',
-    });
+  }
+
+  for (const dir of dirs) {
+    if (!dir || !fs.existsSync(dir)) continue;
+    let entries = [];
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { continue; }
+    for (const ent of entries) {
+      if (!ent.isFile()) continue;
+      const ext = path.extname(ent.name).toLowerCase();
+      if (ext !== '.lnk') continue;
+      const fullPath = path.join(dir, ent.name);
+      if (seenPaths.has(fullPath.toLowerCase())) continue;
+      seenPaths.add(fullPath.toLowerCase());
+      const displayName = ent.name.slice(0, -ext.length);
+      let targetPath = fullPath;
+      let processName = '';
+      try {
+        const link = electronShell.readShortcutLink(fullPath);
+        if (link && link.target && fs.existsSync(link.target)) {
+          targetPath = link.target;
+          processName = path.basename(link.target).toLowerCase();
+        }
+      } catch {}
+      results.push({
+        id: `tb-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        name: displayName,
+        path: fullPath,
+        targetPath,
+        processName,
+        fallbackIcon: 'app',
+      });
+    }
   }
   return results;
 }
 
 class TaskbarService {
-  constructor(projectRoot, iconCacheDir, onUpdate, onBinUpdate, onExternalMinimize, onPreSnap) {
-    this.exePath = path.join(projectRoot, 'native', 'TaskbarSyncV11.exe');
+  constructor(projectRoot, iconCacheDir, onUpdate, onBinUpdate, onExternalMinimize, onPreSnap, onMinimizeRequest) {
+    this.exePath = path.join(projectRoot, 'native', 'TaskbarSyncV12.exe');
     this.iconCacheDir = iconCacheDir;
     this.onUpdate = onUpdate;
     this.onBinUpdate = onBinUpdate;
     this.onExternalMinimize = onExternalMinimize;
     this.onPreSnap = onPreSnap;
+    this.onMinimizeRequest = onMinimizeRequest;
     this.child = null;
     this.running = false;
     this.restartTimer = null;
@@ -230,6 +292,11 @@ class TaskbarService {
             try {
               const evt = JSON.parse(line.slice(8));
               if (evt && evt.hwnd && evt.snapDataUrl) this.onPreSnap?.(evt);
+            } catch {}
+          } else if (line.startsWith('MINIMIZE_REQ\t')) {
+            try {
+              const evt = JSON.parse(line.slice(13));
+              if (evt && evt.hwnd) this.onMinimizeRequest?.(evt);
             } catch {}
           } else if (line.startsWith('MINIMIZED\t')) {
             try {

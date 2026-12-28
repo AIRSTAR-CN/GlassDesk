@@ -114,33 +114,24 @@ const Shelves = (() => {
     };
   }
 
-  // Each on-screen item lands in its own cell. Offscreen rows fold into
-  // their group count. Limit transient layers on very large desktops.
+  // Each on-screen item lands in its own cell. Batch all layout reads before DOM writes,
+  // cap simultaneous flying ghosts, and animate only compositor-friendly opacity/transform
+  // so cold-start gather animation stays locked at 60/120 FPS with zero stutter!
   function gather(container, boxes, points, done) {
     if (!motion()) { done(); return () => {}; }
     const findPoint = indexOrigins(points);
-    const layer = document.createElement('div');
-    layer.className = 'flights';
-    document.body.append(layer);
-    const animations = [];
-    let timer, finished = false;
-    function finish() {
-      if (finished) return;
-      finished = true;
-      clearTimeout(timer);
-      layer.remove();
-      for (const animation of animations) animation.cancel();
-      done();
-    }
-    const play = (el, frames, duration, delay = 0, easing = ease) => {
-      animations.push(el.animate(frames, { duration, delay, easing, fill: 'both' }));
-    };
+    const boxEls = Array.from(container.children);
+    if (!boxEls.length) { done(); return () => {}; }
 
+    // Phase 1: Batch ALL DOM geometry reads BEFORE any DOM mutation (zero layout thrashing!)
     const jobs = [];
-    for (const el of container.children) {
+    const boxMeta = [];
+    for (const el of boxEls) {
       const box = boxes.find(b => b.id === el.dataset.boxId);
+      const numEl = el.querySelector('.number');
+      boxMeta.push({ el, numEl });
       if (!box || !box.items.length) continue;
-      const counter = el.querySelector('.number').getBoundingClientRect();
+      const counter = numEl.getBoundingClientRect();
       const clip = el.querySelector('.shelf-grid').getBoundingClientRect();
       const tiles = el.querySelectorAll('.shelf-item');
       box.items.forEach((item, i) => {
@@ -150,41 +141,95 @@ const Shelves = (() => {
         if (!image) return;
         const r = image.getBoundingClientRect();
         const visible = r.top >= clip.top && r.bottom <= clip.bottom;
-        jobs.push({ image, tile, item, visible, target: visible ? r : counter, i });
+        jobs.push({ image, tile, item, visible, target: visible ? r : counter });
       });
     }
-    const stride = Math.max(1, Math.ceil(jobs.filter(j => !j.visible).length / 128));
-    jobs.forEach(({ image, tile, item, visible, target, i }, index) => {
-      const from = findPoint(item, index);
-      if (!visible && i % stride !== 0) return;
-      const ghost = image.cloneNode();
-      ghost.loading = 'eager';
-      layer.append(ghost);
-      const dx = target.left + target.width / 2 - from.x;
-      const dy = target.top + target.height / 2 - from.y;
-      const arc = Math.min(140, Math.hypot(dx, dy) * .24 + 18);
-      const lift = from.y < 125 ? arc : -arc;
-      const transform = (t, rise, scale) =>
-        'translate3d(' + px(from.x - 20 + dx * t) + ',' + px(from.y - 20 + dy * t + rise) + ',0) scale(' + scale + ')';
-      const delay = 230 + Math.round(index / Math.max(1, jobs.length - 1) * 940);
-      const duration = 650 + Math.min(290, Math.hypot(dx, dy) * .18);
-      play(ghost, [
-        { transform: transform(0, 0, 1), opacity: 1 },
-        { transform: transform(.38, lift, visible ? 1.09 : .84), opacity: 1, offset: .38 },
-        { transform: transform(.82, lift * .55, visible ? 1 : .57), opacity: .98, offset: .82 },
-        { transform: transform(1, 0, visible ? target.width / 40 : .1), opacity: visible ? .86 : 0 }
-      ], duration, delay, 'cubic-bezier(.42,.02,.16,1)');
-      if (visible) play(tile, [
-        { opacity: 0, transform: 'scale(.84)' }, { opacity: 1, transform: 'scale(1.08)', offset: .55 },
-        { opacity: 1, transform: 'scale(1)' }
-      ], 310, delay + duration - 145);
+
+    // Phase 2: Cap concurrent flying icon ghosts to 36 evenly-sampled flights to keep GPU butter-smooth
+    const MAX_GHOSTS = 36;
+    const ghostStride = Math.max(1, Math.ceil(jobs.length / MAX_GHOSTS));
+    const layer = document.createElement('div');
+    layer.className = 'flights';
+    const frag = document.createDocumentFragment();
+    const flightSpecs = [];
+
+    jobs.forEach((job, index) => {
+      const from = findPoint(job.item, index);
+      const spawnGhost = (index % ghostStride === 0);
+      const delay = 120 + Math.round(index / Math.max(1, jobs.length - 1) * 580);
+      const dx = job.target.left + job.target.width / 2 - from.x;
+      const dy = job.target.top + job.target.height / 2 - from.y;
+      const duration = 500 + Math.min(220, Math.hypot(dx, dy) * .14);
+
+      let ghost = null;
+      if (spawnGhost) {
+        ghost = document.createElement('img');
+        ghost.src = job.image.currentSrc || job.image.src;
+        ghost.alt = '';
+        ghost.decoding = 'sync';
+        frag.append(ghost);
+      }
+      flightSpecs.push({ job, ghost, from, dx, dy, delay, duration });
     });
-    Array.from(container.children).forEach((el, i) => {
-      play(el, [{ opacity: 0, transform: 'scale(.93) translateY(12px)' }, { opacity: 1, transform: 'none' }], 500, 110 + i * 65);
-      play(el.querySelector('.number'), [{ transform: 'scale(1)' }, { transform: 'scale(1.3)' },
-        { transform: 'scale(1)' }], 350, 840 + i * 200);
+
+    layer.append(frag);
+    document.body.append(layer);
+
+    const animations = [];
+    let timer, finished = false;
+    function finish() {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      layer.remove();
+      for (const animation of animations) {
+        try { animation.cancel(); } catch {}
+      }
+      done();
+    }
+    const play = (el, frames, duration, delay = 0, easing = ease) => {
+      if (!el) return;
+      animations.push(el.animate(frames, { duration, delay, easing, fill: 'both' }));
+    };
+
+    let maxEnd = 700;
+    flightSpecs.forEach(({ job, ghost, from, dx, dy, delay, duration }) => {
+      if (ghost) {
+        const arc = Math.min(115, Math.hypot(dx, dy) * .22 + 16);
+        const lift = from.y < 125 ? arc : -arc;
+        const transform = (t, rise, scale) =>
+          'translate3d(' + px(from.x - 20 + dx * t) + ',' + px(from.y - 20 + dy * t + rise) + ',0) scale(' + scale + ')';
+        play(ghost, [
+          { transform: transform(0, 0, 1), opacity: 0.95 },
+          { transform: transform(.42, lift, job.visible ? 1.06 : .82), opacity: 1, offset: .42 },
+          { transform: transform(1, 0, job.visible ? job.target.width / 40 : .15), opacity: job.visible ? .88 : 0 }
+        ], duration, delay, 'cubic-bezier(.36,.04,.18,1)');
+        maxEnd = Math.max(maxEnd, delay + duration);
+      }
+      if (job.visible) {
+        const tileDelay = delay + Math.max(80, duration - 140);
+        play(job.tile, [
+          { opacity: 0, transform: 'translate3d(0, 6px, 0) scale(.88)' },
+          { opacity: 1, transform: 'translate3d(0, 0, 0) scale(1)' }
+        ], 260, tileDelay);
+        maxEnd = Math.max(maxEnd, tileDelay + 260);
+      }
     });
-    timer = setTimeout(finish, 2370);
+
+    // Pure GPU translate+opacity entrance on boxes (avoid scaling blurred 2K/4K .sample layers!)
+    boxMeta.forEach(({ el, numEl }, i) => {
+      play(el, [
+        { opacity: 0, transform: 'translate3d(0, 12px, 0)' },
+        { opacity: 1, transform: 'translate3d(0, 0, 0)' }
+      ], 420, 60 + i * 50);
+      play(numEl, [
+        { transform: 'scale(1)' },
+        { transform: 'scale(1.22)' },
+        { transform: 'scale(1)' }
+      ], 300, 620 + i * 110);
+    });
+
+    timer = setTimeout(finish, Math.min(1850, maxEnd + 60));
     return finish;
   }
   /**
@@ -272,5 +317,78 @@ const Shelves = (() => {
     return finish;
   }
 
-  return { layout, place, drag, gather, revealFromEdges, motion };
+  /**
+   * Edge-tucked layout for "半隐藏" (edge-peek) mode:
+   * Embeds all category boxes cleanly along the left & right screen edges
+   * with zero overlap so only a slim labeled frosted tab peeks out until hovered.
+   */
+  function edgeLayout(boxes, cfg) {
+    const w = innerWidth, h = innerHeight;
+    const topEdge = Math.round(clamp(h * 0.036, 18, 42));
+    const gap = Math.round(clamp(h * 0.016, 10, 18));
+    const bottomReserve = cfg.dock?.visible ? Math.max((cfg.dock.iconSize || 52) + 54, 106) : topEdge;
+    const room = Math.max(220, h - topEdge - bottomReserve);
+    const width = Math.round(clamp(0.24 * w, 300, 420));
+    const cols = width >= 372 ? 4 : 3;
+    const header = h < 720 ? 44 : 50;
+    const cell = Math.round(clamp((width - 22) / cols * 1.02, 62, 80));
+
+    const maxBoxes = Math.min(boxes.length, 10);
+    const visible = boxes.slice(0, maxBoxes);
+    const leftCount = visible.length === 1 ? 1 : Math.ceil(visible.length / 2);
+    const result = [];
+
+    [visible.slice(0, leftCount), visible.slice(leftCount)].forEach((stack, side) => {
+      if (!stack.length) return;
+      const fixed = header + 14;
+      const minBoxH = Math.min(148, Math.floor((room - gap * Math.max(0, stack.length - 1)) / stack.length));
+      const desired = stack.map((b) => clamp(Math.ceil(Math.max(1, b.items.length) / cols), 1, 4));
+      const rows = stack.map(() => 1);
+      const maxPerBoxH = Math.floor((room - gap * Math.max(0, stack.length - 1)) / stack.length);
+
+      let totalH = stack.reduce((sum, _, i) => sum + Math.max(minBoxH, fixed + rows[i] * cell), 0) + gap * (stack.length - 1);
+      for (let guard = 0; guard < 16; guard++) {
+        let best = -1, score = 0;
+        desired.forEach((d, i) => {
+          const curH = Math.max(minBoxH, fixed + rows[i] * cell);
+          const nextH = Math.max(minBoxH, fixed + (rows[i] + 1) * cell);
+          if (d > rows[i] && totalH + (nextH - curH) <= room && d / rows[i] > score) {
+            best = i;
+            score = d / rows[i];
+          }
+        });
+        if (best < 0) break;
+        const curH = Math.max(minBoxH, fixed + rows[best] * cell);
+        rows[best]++;
+        const nextH = Math.max(minBoxH, fixed + rows[best] * cell);
+        totalH += (nextH - curH);
+      }
+
+      // Vertically center the stack along the screen edge for balanced visual symmetry
+      const finalHeights = stack.map((_, i) => clamp(Math.max(minBoxH, fixed + rows[i] * cell), 108, Math.max(120, Math.min(room, maxPerBoxH + cell * 2))));
+      const stackTotal = finalHeights.reduce((a, b) => a + b, 0) + gap * Math.max(0, stack.length - 1);
+      let y = Math.round(topEdge + Math.max(0, (room - stackTotal) * 0.36));
+
+      stack.forEach((box, i) => {
+        const height = finalHeights[i];
+        const x = side ? w - width : 0;
+        result.push({
+          box,
+          width,
+          height,
+          cell,
+          cols,
+          header,
+          x,
+          y,
+          edgeSide: side ? 'right' : 'left',
+        });
+        y += height + gap;
+      });
+    });
+
+    return { result, page: 0, pages: 1, capacity: maxBoxes };
+  }
+
+  return { layout, edgeLayout, place, drag, gather, revealFromEdges, motion };
 })();

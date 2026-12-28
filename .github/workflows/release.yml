@@ -1,0 +1,71 @@
+name: Build & Publish Windows Beta EXE
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to attach Windows .exe binaries to (e.g. v0.1.0-beta.2)'
+        required: true
+        default: 'v0.1.0-beta.2'
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-exe:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Verify native Windows 11 helpers
+        shell: pwsh
+        run: |
+          $required = @(
+            'native/DesktopSessionV4.exe',
+            'native/DesktopPositions.exe',
+            'native/IconExtractor.exe',
+            'native/AudioCapture.exe',
+            'native/MediaSessionV2.exe',
+            'native/TaskbarSyncV12.exe'
+          )
+          $missing = $required | Where-Object { -not (Test-Path $_) }
+          if ($missing.Count -gt 0) {
+            Write-Host "Missing native helpers: $($missing -join ', '); compiling..."
+            ./native/build.ps1
+          } else {
+            Write-Host "All 6 verified Windows 11 native helpers present."
+          }
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build Windows Setup & Portable EXE
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: npm run dist
+
+      - name: List built artifacts
+        shell: pwsh
+        run: Get-ChildItem dist/*.exe | Select-Object Name, Length | Format-Table -AutoSize
+
+      - name: Attach Windows EXE installers to GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+        run: |
+          $tag = if ($env:INPUT_TAG) { $env:INPUT_TAG } else { $env:GITHUB_REF_NAME }
+          Write-Host "Uploading Windows EXE assets to release $tag..."
+          $files = Get-ChildItem dist/*.exe | ForEach-Object { $_.FullName }
+          if (-not $files) { throw "No .exe artifacts found in dist/" }
+          & gh release upload $tag @files --clobber

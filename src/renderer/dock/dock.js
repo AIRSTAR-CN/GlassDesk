@@ -57,25 +57,39 @@
       <path d="M11 15h42M25 10h14" stroke="#fff" stroke-width="4" stroke-linecap="round"/>
       <path d="M23 24l2 23m7-23v23m9-23-2 23" stroke="#6c86a6" stroke-width="3" stroke-linecap="round"/>
     </svg>`,
+    chest: tile('chestFrost', '#7dd3fc', '#2563eb', `
+      <rect x="14" y="25" width="36" height="24" rx="6" fill="#ffffff" fill-opacity=".28" stroke="#fff" stroke-width="2.1"/>
+      <path d="M13 24.5c0-3.2 2.4-5.5 5.6-5.5h26.8c3.2 0 5.6 2.3 5.6 5.5v3.5H13v-3.5Z" fill="#eef7ff" fill-opacity=".88" stroke="#fff" stroke-width="1.8"/>
+      <rect x="20" y="14" width="24" height="5" rx="2.5" fill="#fff" fill-opacity=".55"/>
+      <rect x="27" y="25" width="10" height="7" rx="3" fill="#fff"/>
+      <circle cx="32" cy="28.5" r="1.5" fill="#2563eb"/>`),
     folder: `<svg viewBox="0 0 64 64"><path d="M4 16q0-5 5-5h16l7 7h24q4 0 4 5v25q0 5-5 5H9q-5 0-5-5z" fill="#f8ae36"/><rect x="4" y="22" width="56" height="32" rx="5" fill="#ffdc72"/></svg>`,
     app: tile('defaultBlue', '#9bbaf9', '#3755b2', `
       <rect x="15" y="18" width="34" height="28" rx="5" fill="#edf7ff"/>
       <path d="M15 26h34" stroke="#8aa2ef" stroke-width="2"/>`),
   };
 
-  const tools = [
+  const baseTools = [
     { id: 'util-hub', name: '显示或隐藏桌面分组', icon: icons.hub, open: api.toggleDesktopHub },
     { id: 'util-newbox', name: '新建分类栏', icon: icons.newBox, open: api.openNewBox },
     { id: 'util-spotlight', name: '搜索桌面', icon: icons.search, open: api.openSpotlight },
     { id: 'util-settings', name: '外观与 Dock 设置', icon: icons.settings, open: api.openSettings },
-    { id: 'util-trash', name: '回收站', icon: icons.trash, open: api.openRecycleBin, isRecycleBin: true },
   ];
+  const shelfChestTool = { id: 'util-shelf-chest', name: '文件管理集', icon: icons.chest, isShelfChest: true };
+  let trashToolState = { id: 'util-trash', name: '回收站', icon: icons.trash, open: api.openRecycleBin, isRecycleBin: true };
+
+  function getActiveTools() {
+    if (config?.organizeMode === 'dock-chest') {
+      return [...baseTools, shelfChestTool, trashToolState];
+    }
+    return [...baseTools, trashToolState];
+  }
 
   let config, items = [], openItems = [], running = new Set();
   let page = 0, pages = 1, base, scale, nodes = [], dividers = [];
   let extension = 0, frame = 0, previousTime = 0, focusX = null;
   let mouse = null, ignored = true, dragId = null, dragGroup = null, hideTimer = null;
-  let labelNode = null, halfLabel = 0, vacuumActive = false, maximizedHidden = false;
+  let labelNode = null, halfLabel = 0, vacuumActive = false, maximizedHidden = false, chestOpenActive = false;
 
   function syncMaximizedHide() {
     const shouldHide = Boolean(maximizedHidden && !vacuumActive);
@@ -101,7 +115,7 @@
   }
 
   const fxTimers = new WeakMap();
-  const FX_CLASSES = ['is-merging', 'is-ejecting', 'is-trash-open', 'is-trash-swallow', 'is-trash-clean'];
+  const FX_CLASSES = ['is-merging', 'is-ejecting', 'is-trash-open', 'is-trash-swallow', 'is-trash-clean', 'is-chest-open', 'is-chest-close'];
 
   function formatTooltip(item) {
     if (item.isRecycleBin) {
@@ -149,6 +163,12 @@
     } else if (type === 'trash-clean') {
       cls = 'is-trash-clean';
       duration = 560;
+    } else if (type === 'chest-open') {
+      cls = 'is-chest-open';
+      duration = 520;
+    } else if (type === 'chest-close') {
+      cls = 'is-chest-close';
+      duration = 440;
     }
     clearTimeout(fxTimers.get(node.el));
     node.el.classList.remove(...FX_CLASSES);
@@ -358,6 +378,11 @@
         showLabel(null);
         triggerIconFx(curItem.id, 'trash-open');
         api.openRecycleCleaner();
+      } else if (curItem.isShelfChest) {
+        showLabel(null);
+        triggerIconFx(curItem.id, chestOpenActive ? 'chest-close' : 'chest-open');
+        const pos = getIconCenterInDock(el);
+        api.toggleShelfChest(pos);
       } else if (curItem.open) {
         if (!motion.matches) {
           el.classList.remove('bouncing');
@@ -463,6 +488,9 @@
       const isRun = Boolean(item.isRunning) || running.has(item.processName?.toLowerCase());
       el.classList.toggle('is-running', isRun);
       el.classList.toggle('is-active', Boolean(item.isActive));
+      if (item.isShelfChest) {
+        el.classList.toggle('is-chest-active', chestOpenActive);
+      }
     }
   }
 
@@ -473,7 +501,8 @@
     const magnification = clamp(Number(dock.magnification) || 1, 1, 2);
     const wave = 2.5 * (magnification - 1);
     const visibleOpen = openItems.slice(0, 12);
-    const fixedTailCount = visibleOpen.length + tools.length;
+    const activeTools = getActiveTools();
+    const fixedTailCount = visibleOpen.length + activeTools.length;
     const extraSepWidth = visibleOpen.length > 0 ? 18 : 0;
     const maxPinned = Math.max(1, Math.floor((width - 35 - extraSepWidth - wave * 32) / 39) - fixedTailCount);
     const paged = items.length > maxPinned;
@@ -492,7 +521,7 @@
     dragId = null;
     apps.replaceChildren(...pinnedSlice.map(makeButton));
     openGroup.replaceChildren(...visibleOpen.map(makeButton));
-    utils.replaceChildren(...tools.map(makeButton));
+    utils.replaceChildren(...activeTools.map(makeButton));
 
     openSep.hidden = !(pinnedSlice.length > 0 && visibleOpen.length > 0);
     utilSep.hidden = !(pinnedSlice.length > 0 || visibleOpen.length > 0);
@@ -640,8 +669,24 @@
       }
     } else if (item.isPinned && item.path) {
       add(item.activeHwnd ? '打开新窗口' : '打开 ' + item.name, () => api.launchItem(item.path));
-      add('在文件夹中显示', () => api.revealItem(item.path));
+      if (!String(item.path).toLowerCase().startsWith('shell:')) {
+        add('在文件夹中显示', () => api.revealItem(item.path));
+      }
       add('从 Dock 移除', () => api.unpinItem(item.id));
+      menu.append(document.createElement('hr'));
+    }
+
+    if (item.id === 'util-shelf-chest') {
+      add(chestOpenActive ? '收起文件管理集' : '打开文件管理集', () => {
+        const node = nodes.find(n => n.item.id === 'util-shelf-chest');
+        const pos = node ? getIconCenterInDock(node.el) : {};
+        triggerIconFx('util-shelf-chest', chestOpenActive ? 'chest-close' : 'chest-open');
+        api.toggleShelfChest(pos);
+      });
+      add('新建自定义分类栏', api.openNewBox);
+      menu.append(document.createElement('hr'));
+      add('切回默认模式（桌面显示）', () => api.updateConfig?.({ organizeMode: 'default' }));
+      add('切换为半隐藏（边缘悬停）', () => api.updateConfig?.({ organizeMode: 'edge-peek' }));
       menu.append(document.createElement('hr'));
     }
 
@@ -661,6 +706,7 @@
       menu.append(document.createElement('hr'));
     }
 
+    add('+ 添加快捷方式 / 应用到 Dock...', () => api.pickDockShortcut?.());
     add('显示或隐藏桌面分组', api.toggleDesktopHub);
     add('新建分类栏...', api.openNewBox);
     add('外观与 Dock 设置', api.openSettings);
@@ -798,21 +844,24 @@
 
   function applyConfig(cfg, rebuild = false) {
     const old = config?.dock;
+    const oldMode = config?.organizeMode || 'default';
     config = cfg;
+    const nextMode = cfg?.organizeMode || 'default';
+    if (nextMode !== 'dock-chest') chestOpenActive = false;
     document.documentElement.dataset.theme = cfg.theme || 'light-frost';
     if (cfg.dock.autoHide && !old?.autoHide && !mouse) wrapper.classList.add('is-autohidden');
-    if (rebuild || old?.iconSize !== cfg.dock.iconSize || old?.magnification !== cfg.dock.magnification) {
+    if (rebuild || oldMode !== nextMode || old?.iconSize !== cfg.dock.iconSize || old?.magnification !== cfg.dock.magnification) {
       render();
     } else track(mouse);
   }
 
   let lastStructureKey = '';
 
-  function structureKey(pinnedList, openList, trashItem) {
+  function structureKey(pinnedList, openList, trashItem, organizeMode) {
     const p = pinnedList.map(i => `${i.id}|${i.iconUrl || ''}|${i.windowCount > 1 ? i.windowCount : 0}`).join(';');
     const o = openList.map(i => `${i.id}|${i.iconUrl || ''}|${i.windowCount > 1 ? i.windowCount : 0}`).join(';');
     const t = `${trashItem.iconUrl || ''}|${trashItem.windowCount > 1 ? trashItem.windowCount : 0}`;
-    return `${p}#${o}#${t}`;
+    return `${organizeMode || 'default'}@${p}#${o}#${t}`;
   }
 
   function load(data) {
@@ -820,7 +869,7 @@
     const nextOpen = data.openItems || [];
     const rb = data.recycleBin || {};
     const trashTool = {
-      ...tools.at(-1),
+      ...trashToolState,
       iconUrl: rb.iconUrl || data.recycleBinIconUrl || null,
       binCount: typeof rb.count === 'number' ? rb.count : 0,
       binKnown: Boolean(rb.known),
@@ -833,9 +882,9 @@
       windows: rb.windows || [],
       windowTitle: rb.windowTitle || '',
     };
-    tools[tools.length - 1] = trashTool;
+    trashToolState = trashTool;
 
-    const nextKey = structureKey(nextItems, nextOpen, trashTool);
+    const nextKey = structureKey(nextItems, nextOpen, trashTool, data.config?.organizeMode);
 
     items = nextItems;
     openItems = nextOpen;
@@ -922,6 +971,41 @@
       }
       syncMaximizedHide();
       track(mouse);
+    }
+  });
+  pill.addEventListener('contextmenu', e => {
+    if (e.target.closest('.dock-item')) return;
+    e.preventDefault();
+    openMenu(e, { id: 'dock-pill-bg', name: 'Dock' });
+  });
+
+  // Allow dragging & dropping .lnk / .exe / folders directly from Explorer onto the Dock to pin!
+  pill.addEventListener('dragover', e => {
+    if (!dragId && Array.from(e.dataTransfer?.types || []).includes('Files')) {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'copy';
+    }
+  });
+  pill.addEventListener('drop', async e => {
+    if (dragId) return;
+    const files = Array.from(e.dataTransfer?.files || [])
+      .map(f => ({ name: f?.name || '', path: api.getFilePath ? api.getFilePath(f) : (f?.path || '') }))
+      .filter(f => f.path);
+    if (!files.length) return;
+    e.preventDefault();
+    for (const f of files) {
+      const name = f.name ? f.name.replace(/\.(lnk|exe|url|bat|cmd)$/i, '') : '';
+      await api.pinItem({ name, path: f.path });
+    }
+  });
+
+  api.onChestState?.(st => {
+    const nextOpen = Boolean(st && st.open);
+    const wasOpen = chestOpenActive;
+    chestOpenActive = nextOpen;
+    syncRunning();
+    if (!nextOpen && wasOpen) {
+      triggerIconFx('util-shelf-chest', 'chest-close');
     }
   });
   api.getDockData().then(load);

@@ -26,6 +26,12 @@ const { TrashCleanerService } = require('./trashCleanerService');
 const { buildDefaultDockItems, getRunningProcessNames } = require('./dockApps');
 
 const PROJECT_ROOT = path.resolve(__dirname, '..', '..');
+const NATIVE_ROOT = app.isPackaged ? process.resourcesPath : PROJECT_ROOT;
+const INSTALL_ROOT = app.isPackaged ? path.dirname(app.getPath('exe')) : PROJECT_ROOT;
+// Keep userData unified across dev & packaged .exe so user config/custom boxes/Dock pins carry over seamlessly
+try {
+  app.setPath('userData', path.join(app.getPath('appData'), 'glassdesk-win11'));
+} catch {}
 const DOCK_WINDOW_HEIGHT = 360;
 const { watchWindow, snapshot } = require('./desktopSession');
 const verifying = process.argv.some(arg => arg.startsWith('--verify-dir='));
@@ -33,11 +39,15 @@ let session = () => {};
 let origins = [];
 let ready = false;
 let mode = 'intro';
+let lastChestToggleAt = 0;
+let introCompleteFlag = false;
+let fxWarmupRan = false;
+let preShowHideTimer = null;
 let rebuildTray = () => {};
 let loweringTimer;
 function lowerWhenIdle() {
   clearTimeout(loweringTimer);
-  if (mode !== 'dialog' && desktopWindow && !desktopWindow.isDestroyed() && desktopWindow.isVisible()) {
+  if (mode !== 'dialog' && mode !== 'chest' && desktopWindow && !desktopWindow.isDestroyed() && desktopWindow.isVisible()) {
     session('lower');
   }
 }
@@ -256,7 +266,7 @@ function createDesktopWindow() {
     syncIcons();
     syncAudioService();
     syncMediaService();
-    if (mode !== 'dialog') session('lower');
+    if (mode !== 'dialog' && mode !== 'chest') session('lower');
   });
   desktopWindow.on('hide', () => {
     syncAudioService();
@@ -264,6 +274,16 @@ function createDesktopWindow() {
   });
   desktopWindow.on('focus', lowerWhenIdle);
   desktopWindow.on('blur', () => {
+    if (mode === 'chest') {
+      setTimeout(() => {
+        if (mode !== 'chest' || isQuitting) return;
+        if (Date.now() - lastChestToggleAt < 340) return;
+        if (desktopWindow && !desktopWindow.isDestroyed()) {
+          desktopWindow.webContents.send('desktop:command', { type: 'close-shelf-chest' });
+        }
+      }, 90);
+      return;
+    }
     if (mode !== 'dialog') session('lower');
   });
   desktopWindow.on('unresponsive', () => session('off'));
@@ -378,26 +398,11 @@ function createFxWindow() {
   hardenWindowNavigation(fxWindow);
   fxWindow.loadFile(path.join(PROJECT_ROOT, 'src', 'renderer', 'fx', 'index.html'));
 
-  // Silent invisible GPU + DirectComposition + Canvas2D shader warmup right after startup,
-  // eliminating cold-start stutter on the very first minimized-window restore!
+  // Defer silent GPU/DirectComposition shader warmup until AFTER startup gather animation completes,
+  // so it NEVER steals GPU frames during the initial desktop fly-in animation!
   fxWindow.webContents.once('did-finish-load', () => {
     if (verifying || isQuitting) return;
-    setTimeout(() => {
-      if (isQuitting || !fxWindow || fxWindow.isDestroyed() || pendingFxRuns.size > 0) return;
-      try {
-        fxWindow.setOpacity(0);
-        fxWindow.showInactive();
-        fxWindow.webContents.send('fx:warmup');
-        taskbarService?.inspectAndCaptureWindow(0, '');
-      } catch {}
-      setTimeout(() => {
-        if (!fxWindow || fxWindow.isDestroyed()) return;
-        if (pendingFxRuns.size === 0) {
-          try { fxWindow.hide(); } catch {}
-        }
-        try { fxWindow.setOpacity(1); } catch {}
-      }, 420);
-    }, 700);
+    setTimeout(() => triggerFxWarmupOnce(), 3600);
   });
 
   fxWindow.on('close', (e) => {
@@ -408,14 +413,37 @@ function createFxWindow() {
   });
 }
 
+function triggerFxWarmupOnce() {
+  if (fxWarmupRan || verifying || isQuitting) return;
+  if (!fxWindow || fxWindow.isDestroyed() || pendingFxRuns.size > 0) return;
+  fxWarmupRan = true;
+  try {
+    fxWindow.setOpacity(0);
+    fxWindow.showInactive();
+    fxWindow.webContents.send('fx:warmup');
+    taskbarService?.inspectAndCaptureWindow(0, '');
+  } catch {}
+  setTimeout(() => {
+    if (!fxWindow || fxWindow.isDestroyed()) return;
+    if (pendingFxRuns.size === 0) {
+      try { fxWindow.hide(); } catch {}
+    }
+    try { fxWindow.setOpacity(1); } catch {}
+  }, 420);
+}
+
 function showFxOverlay(primary) {
   if (!fxWindow || fxWindow.isDestroyed()) return;
+  clearTimeout(preShowHideTimer);
+  preShowHideTimer = null;
   const cur = fxWindow.getBounds();
   if (cur.x !== primary.x || cur.y !== primary.y || cur.width !== primary.width || cur.height !== primary.height) {
     fxWindow.setBounds(primary, false);
   }
   try { fxWindow.setOpacity(1); } catch {}
-  fxWindow.showInactive();
+  if (!fxWindow.isVisible()) {
+    fxWindow.showInactive();
+  }
   fxWindow.moveTop();
 }
 
@@ -464,7 +492,14 @@ const PROCESS_ALIASES = {
 function resolvePinnedTargetMeta(pin) {
   let targetPath = pin.targetPath || pin.path || '';
   let proc = (pin.processName || '').toLowerCase();
-  if (!proc && targetPath) {
+  let pkgPrefix = '';
+  const rawPath = String(pin.path || '');
+  const lowPath = rawPath.toLowerCase();
+  if (lowPath.startsWith('shell:appsfolder\\')) {
+    const aumid = rawPath.slice('shell:appsfolder\\'.length);
+    const cut = aumid.search(/[_!]/);
+    pkgPrefix = (cut > 0 ? aumid.slice(0, cut) : aumid).toLowerCase();
+  } else if (!proc && targetPath) {
     const ext = path.extname(targetPath).toLowerCase();
     if (ext === '.lnk') {
       try {
@@ -478,14 +513,24 @@ function resolvePinnedTargetMeta(pin) {
       proc = path.basename(targetPath).toLowerCase();
     }
   }
-  return { targetLower: String(targetPath || '').toLowerCase(), proc };
+  return {
+    targetLower: String(targetPath || '').toLowerCase(),
+    proc,
+    pkgPrefix,
+    nameLower: String(pin.name || '').trim().toLowerCase(),
+  };
 }
 
 function matchPinnedToTaskbarGroup(pinMeta, group) {
   if (!group || group.key === 'special:recyclebin') return false;
   const gExe = (group.exePath || '').toLowerCase();
   const gProc = (group.processName || '').toLowerCase();
-  if (pinMeta.targetLower && gExe && pinMeta.targetLower === gExe) return true;
+  if (pinMeta.pkgPrefix) {
+    if (gExe && gExe.includes('\\windowsapps\\' + pinMeta.pkgPrefix)) return true;
+    const gName = String(group.name || '').trim().toLowerCase();
+    if (pinMeta.nameLower && gName && (gName === pinMeta.nameLower || gName.includes(pinMeta.nameLower))) return true;
+  }
+  if (pinMeta.targetLower && !pinMeta.targetLower.startsWith('shell:') && gExe && pinMeta.targetLower === gExe) return true;
   if (pinMeta.proc && gProc) {
     if (pinMeta.proc === gProc) return true;
     if (PROCESS_ALIASES[pinMeta.proc] === gProc) return true;
@@ -546,9 +591,11 @@ async function resolveDockItemsWithIcons() {
 
   const iconEntries = [];
   for (const i of pinnedWithLive) {
-    if (i.path && fs.existsSync(i.path)) {
+    if (i.path && (i.path.toLowerCase().startsWith('shell:') || fs.existsSync(i.path))) {
       let mtimeMs = 0;
-      try { mtimeMs = fs.statSync(i.path).mtimeMs; } catch {}
+      if (!i.path.toLowerCase().startsWith('shell:')) {
+        try { mtimeMs = fs.statSync(i.path).mtimeMs; } catch {}
+      }
       iconEntries.push({ path: i.path, mtimeMs });
     }
   }
@@ -651,9 +698,16 @@ async function broadcastDockUpdate() {
   }
 }
 
+function isIntroBlockingServices(cfg) {
+  return !introCompleteFlag && !verifying &&
+    cfg.playIntroOnLaunch !== false &&
+    (cfg.organizeMode || 'default') === 'default';
+}
+
 function syncAudioService() {
   if (!audioService || verifying || isQuitting) return;
   const cfg = configStore.get();
+  if (isIntroBlockingServices(cfg)) return;
   const shouldRun = Boolean(cfg.audioWave?.enabled) && desktopWindow && !desktopWindow.isDestroyed() && desktopWindow.isVisible();
   if (shouldRun) audioService.start();
   else audioService.stop();
@@ -662,6 +716,7 @@ function syncAudioService() {
 function syncMediaService() {
   if (!mediaService || verifying || isQuitting) return;
   const cfg = configStore.get();
+  if (isIntroBlockingServices(cfg)) return;
   const shouldRun = cfg.lyricsWheel?.enabled !== false && desktopWindow && !desktopWindow.isDestroyed() && desktopWindow.isVisible();
   if (shouldRun) mediaService.start();
   else mediaService.stop();
@@ -706,6 +761,29 @@ function setupTray() {
       {
         label: '显示 / 隐藏分类框 (Ctrl+Shift+Space)',
         click: () => toggleDesktopHub(),
+      },
+      {
+        label: '桌面整理模式',
+        submenu: [
+          {
+            label: '默认（完整显示分类框）',
+            type: 'radio',
+            checked: (cfg.organizeMode || 'default') === 'default',
+            click: () => broadcastConfig(configStore.update({ organizeMode: 'default' })),
+          },
+          {
+            label: '半隐藏（嵌入屏幕边缘 · 悬停展开）',
+            type: 'radio',
+            checked: cfg.organizeMode === 'edge-peek',
+            click: () => broadcastConfig(configStore.update({ organizeMode: 'edge-peek' })),
+          },
+          {
+            label: '全隐藏（收纳至 Dock 文件管理集）',
+            type: 'radio',
+            checked: cfg.organizeMode === 'dock-chest',
+            click: () => broadcastConfig(configStore.update({ organizeMode: 'dock-chest' })),
+          },
+        ],
       },
       {
         label: cfg.dock.visible ? '隐藏 Dock 栏' : '显示 Dock 栏',
@@ -770,7 +848,7 @@ function startRunningProcessPolling() {
       dockWindow.webContents.send('dock:running-updated', Array.from(running));
     } catch {}
   };
-  poll();
+  setTimeout(poll, 2200);
   runningPollTimer = setInterval(poll, 3500);
 }
 
@@ -854,6 +932,9 @@ function registerIpcHandlers() {
       } else if (trimmed === 'shell:RecycleBinFolder') {
         const explorerExe = path.join(process.env.WINDIR || 'C:\\Windows', 'explorer.exe');
         spawn(explorerExe, ['::{645FF040-5081-101B-9F08-00AA002F954E}'], { detached: true, windowsHide: false, stdio: 'ignore' }).unref();
+      } else if (/^shell:AppsFolder\\[A-Za-z0-9._\-!]+$/i.test(trimmed)) {
+        const explorerExe = path.join(process.env.WINDIR || 'C:\\Windows', 'explorer.exe');
+        spawn(explorerExe, [trimmed], { detached: true, windowsHide: false, stdio: 'ignore' }).unref();
       } else if (/^[a-zA-Z]:[\\/]/.test(trimmed)) {
         const errMsg = await shell.openPath(trimmed);
         if (errMsg) return { ok: false, error: errMsg };
@@ -1230,25 +1311,40 @@ function registerIpcHandlers() {
     });
   };
 
-  async function playExternalMinimizeFx(evt) {
+  async function playExternalMinimizeFx(evt, { preHideIntercept = false } = {}) {
     if (!evt || !evt.hwnd || verifying || isQuitting) return;
-    if (!fxWindow || fxWindow.isDestroyed() || !dockWindow || dockWindow.isDestroyed()) return;
-    if (!configStore.get().dock?.visible) return;
+    if (!fxWindow || fxWindow.isDestroyed() || !dockWindow || dockWindow.isDestroyed()) {
+      if (preHideIntercept) taskbarService?.minimize(evt.hwnd);
+      return;
+    }
+    if (!configStore.get().dock?.visible) {
+      if (preHideIntercept) taskbarService?.minimize(evt.hwnd);
+      return;
+    }
 
     const hwnd = evt.hwnd;
     // Defense-in-depth cooldown: never replay a duplicate retract animation right after minimizing
     const lastMinAt = recentMinimizeFxAt.get(hwnd) || 0;
-    if (Date.now() - lastMinAt < 2200) return;
+    if (Date.now() - lastMinAt < 2200) {
+      if (preHideIntercept) taskbarService?.minimize(hwnd);
+      return;
+    }
     if (inFlightToggleHwnds.has(hwnd)) return;
 
     let activeWinFxCount = 0;
     for (const run of pendingFxRuns.values()) {
-      if (run.mode === 'vacuum') return;
+      if (run.mode === 'vacuum') {
+        if (preHideIntercept) taskbarService?.minimize(hwnd);
+        return;
+      }
       if (run.hwnd === hwnd) return;
       activeWinFxCount++;
     }
     // Cap concurrent animations on bulk Win+D minimize to stay buttery 60 FPS
-    if (activeWinFxCount >= 4) return;
+    if (activeWinFxCount >= 4) {
+      if (preHideIntercept) taskbarService?.minimize(hwnd);
+      return;
+    }
     recentMinimizeFxAt.set(hwnd, Date.now());
     if (recentMinimizeFxAt.size > 48) {
       const oldest = recentMinimizeFxAt.keys().next().value;
@@ -1281,7 +1377,10 @@ function registerIpcHandlers() {
     const inPrimary = liveRect && liveRect.width > 40 && liveRect.height > 40 &&
       liveRect.x + liveRect.width > 0 && liveRect.x < primary.width &&
       liveRect.y + liveRect.height > 0 && liveRect.y < primary.height;
-    if (!inPrimary) return;
+    if (!inPrimary) {
+      if (preHideIntercept) taskbarService?.minimize(hwnd);
+      return;
+    }
 
     const prevCached = windowSnapCache.get(hwnd);
     const preSnap = preSnapCache.get(hwnd);
@@ -1322,20 +1421,32 @@ function registerIpcHandlers() {
 
     const runId = ++fxRunSeq;
     const safetyTimer = setTimeout(() => {
-      if (pendingFxRuns.delete(runId) && pendingFxRuns.size === 0 && fxWindow && !fxWindow.isDestroyed()) {
-        fxWindow.hide();
+      const run = pendingFxRuns.get(runId);
+      if (run) {
+        if (!run.actionDone) {
+          run.actionDone = true;
+          taskbarService?.minimize(hwnd);
+        }
+        pendingFxRuns.delete(runId);
+        if (pendingFxRuns.size === 0 && fxWindow && !fxWindow.isDestroyed()) fxWindow.hide();
       }
     }, 950);
 
-    // actionDone=true because the OS window is already minimizing; use the live pre-captured 1:1
-    // screenshot (captured on WM_LBUTTONDOWN & pre-decoded in fxWindow) so clicking '-' shrinks the
-    // real app window smoothly into an orb & flies into the Dock — identical to clicking the Dock icon!
-    pendingFxRuns.set(runId, { hwnd, itemId, direction: 'minimize', external: true, actionDone: true, safetyTimer });
+    // When preHideIntercept=true (confirmed HTMINBUTTON click), the real window is STILL visible on screen!
+    // Paint Frame 1 of the 1:1 screenshot first, then hide-real-window at t=0.04 -> 0 frames of flash!
+    pendingFxRuns.set(runId, {
+      hwnd,
+      itemId,
+      direction: 'minimize',
+      external: !preHideIntercept,
+      actionDone: !preHideIntercept,
+      safetyTimer,
+    });
     showFxOverlay(primary);
     fxWindow.webContents.send('fx:play', {
       runId,
       direction: 'minimize',
-      external: true,
+      external: !preHideIntercept,
       prewarmedHwnd: freshSnapUrl ? hwnd : null,
       rect: liveRect,
       target: { x: target.x, y: target.y, size: target.size },
@@ -1542,7 +1653,7 @@ function registerIpcHandlers() {
   });
 
   ipcMain.handle('dock:import-taskbar-pins', async () => {
-    const winPins = readWindowsTaskbarPinnedApps(shell);
+    const winPins = readWindowsTaskbarPinnedApps(shell, NATIVE_ROOT);
     if (!winPins.length) return { ok: true, added: 0 };
     const cfg = configStore.get();
     const list = Array.isArray(cfg.dock.pinnedItems) ? [...cfg.dock.pinnedItems] : buildDefaultDockItems();
@@ -1550,19 +1661,22 @@ function registerIpcHandlers() {
     for (const item of list) {
       const meta = resolvePinnedTargetMeta(item);
       if (item.path) existingKeys.add(item.path.toLowerCase());
-      if (meta.targetLower) existingKeys.add(meta.targetLower);
+      if (item.aumid) existingKeys.add('aumid:' + String(item.aumid).toLowerCase());
+      if (meta.targetLower && !meta.targetLower.startsWith('shell:')) existingKeys.add(meta.targetLower);
       if (meta.proc) existingKeys.add('proc:' + meta.proc);
     }
     let added = 0;
     for (const wp of winPins) {
       const k1 = (wp.path || '').toLowerCase();
-      const k2 = (wp.targetPath || '').toLowerCase();
+      const kAumid = wp.aumid ? 'aumid:' + String(wp.aumid).toLowerCase() : '';
+      const k2 = wp.targetPath && !String(wp.targetPath).toLowerCase().startsWith('shell:') ? wp.targetPath.toLowerCase() : '';
       const k3 = wp.processName ? 'proc:' + wp.processName.toLowerCase() : '';
-      if ((k1 && existingKeys.has(k1)) || (k2 && existingKeys.has(k2)) || (k3 && existingKeys.has(k3))) {
+      if ((k1 && existingKeys.has(k1)) || (kAumid && existingKeys.has(kAumid)) || (k2 && existingKeys.has(k2)) || (k3 && existingKeys.has(k3))) {
         continue;
       }
       list.push(wp);
       if (k1) existingKeys.add(k1);
+      if (kAumid) existingKeys.add(kAumid);
       if (k2) existingKeys.add(k2);
       if (k3) existingKeys.add(k3);
       added++;
@@ -1571,7 +1685,68 @@ function registerIpcHandlers() {
       configStore.update({ dock: { pinnedItems: list } });
       await broadcastDockUpdate();
     }
-    return { ok: true, added };
+    return { ok: true, added, totalFound: winPins.length };
+  });
+
+  ipcMain.handle('dock:pick-shortcut', async () => {
+    const parentWin = (desktopWindow && !desktopWindow.isDestroyed() && desktopWindow.isVisible())
+      ? desktopWindow
+      : (dockWindow && !dockWindow.isDestroyed() ? dockWindow : null);
+    const res = await dialog.showOpenDialog(parentWin, {
+      title: '选择要添加到 Dock 栏的快捷方式或应用程序',
+      defaultPath: app.getPath('desktop'),
+      properties: ['openFile', 'multiSelections'],
+      filters: [
+        { name: '快捷方式与应用程序', extensions: ['lnk', 'exe', 'url', 'bat', 'cmd'] },
+        { name: '所有文件', extensions: ['*'] },
+      ],
+    });
+    if (res.canceled || !Array.isArray(res.filePaths) || res.filePaths.length === 0) {
+      return { ok: true, canceled: true, added: 0 };
+    }
+
+    const cfg = configStore.get();
+    const list = Array.isArray(cfg.dock.pinnedItems) ? [...cfg.dock.pinnedItems] : buildDefaultDockItems();
+    const existingKeys = new Set();
+    for (const item of list) {
+      const m = resolvePinnedTargetMeta(item);
+      if (item.path) existingKeys.add(item.path.toLowerCase());
+      if (m.targetLower && !m.targetLower.startsWith('shell:')) existingKeys.add(m.targetLower);
+    }
+
+    let added = 0;
+    for (const chosenPath of res.filePaths) {
+      if (!chosenPath || !fs.existsSync(chosenPath)) continue;
+      const ext = path.extname(chosenPath).toLowerCase();
+      const displayName = path.basename(chosenPath, ext) || path.basename(chosenPath);
+      const meta = resolvePinnedTargetMeta({ path: chosenPath });
+      const k1 = chosenPath.toLowerCase();
+      const k2 = meta.targetLower && !meta.targetLower.startsWith('shell:') ? meta.targetLower : '';
+      if (existingKeys.has(k1) || (k2 && existingKeys.has(k2))) continue;
+
+      let procName = meta.proc || '';
+      if (!procName && ext === '.exe') procName = path.basename(chosenPath).toLowerCase();
+      let isDir = false;
+      try { isDir = fs.statSync(chosenPath).isDirectory(); } catch {}
+
+      list.push({
+        id: `pin-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        name: displayName,
+        path: chosenPath,
+        targetPath: k2 ? meta.targetLower : undefined,
+        processName: procName,
+        fallbackIcon: isDir ? 'folder' : 'app',
+      });
+      existingKeys.add(k1);
+      if (k2) existingKeys.add(k2);
+      added++;
+    }
+
+    if (added > 0) {
+      configStore.update({ dock: { pinnedItems: list } });
+      await broadcastDockUpdate();
+    }
+    return { ok: true, canceled: false, added, totalSelected: res.filePaths.length };
   });
 
   ipcMain.handle('dock:pin-item', async (_, item) => {
@@ -1775,10 +1950,23 @@ function registerIpcHandlers() {
     desktopWindow.showInactive();
     syncIcons();
     desktopWindow.webContents.send('desktop:command', { type: 'enter' });
+    // Safety fallback: ensure audio/media services & fx warmup always start even if intro finishes/skips
+    setTimeout(() => {
+      if (!introCompleteFlag) {
+        introCompleteFlag = true;
+        syncAudioService();
+        syncMediaService();
+        setTimeout(() => triggerFxWarmupOnce(), 350);
+      }
+    }, 3000);
   });
   ipcMain.on('desktop:heartbeat', () => session('alive'));
   ipcMain.on('desktop:intro-complete', () => {
+    introCompleteFlag = true;
     if (!verifying && !configStore.get().introPlayed) configStore.update({ introPlayed: true });
+    syncAudioService();
+    syncMediaService();
+    setTimeout(() => triggerFxWarmupOnce(), 450);
   });
   ipcMain.handle('desktop:capture-backdrop', async () => {
     if (verifying || !desktopWindow || desktopWindow.isDestroyed() || typeof session.capture !== 'function') {
@@ -1794,18 +1982,23 @@ function registerIpcHandlers() {
     if (desktopWindow.isDestroyed()) return;
     // Cut the idle native window into islands. Keep it non-activating at HWND_BOTTOM
     // so clicking a box never pulls other boxes over foreground app windows.
-    if (next === 'dialog') {
+    const isElevated = next === 'dialog' || next === 'chest';
+    const wasElevated = mode === 'dialog' || mode === 'chest';
+    if (isElevated) {
       if (!verifying) {
         try { desktopWindow.setShape([]); } catch (err) { console.warn(err.message); }
       }
-      if (mode !== 'dialog') {
+      if (mode !== next) {
         try { desktopWindow.setFocusable(true); } catch {}
         if (!desktopWindow.isVisible()) desktopWindow.show();
         desktopWindow.moveTop();
         desktopWindow.focus();
+        if (next === 'chest' && dockWindow && !dockWindow.isDestroyed() && dockWindow.isVisible()) {
+          try { dockWindow.moveTop(); } catch {}
+        }
       }
     } else {
-      if (mode === 'dialog') {
+      if (wasElevated) {
         try { desktopWindow.blur(); } catch {}
         try { desktopWindow.setFocusable(false); } catch {}
         session('lower');
@@ -1822,6 +2015,25 @@ function registerIpcHandlers() {
     mode = next;
   });
   ipcMain.on('desktop:toggle-hub', () => toggleDesktopHub());
+  ipcMain.on('desktop:toggle-shelf-chest', (_, pos) => {
+    if (!desktopWindow || desktopWindow.isDestroyed()) return;
+    lastChestToggleAt = Date.now();
+    if (desktopWindow.isMinimized()) desktopWindow.restore();
+    if (!desktopWindow.isVisible()) desktopWindow.showInactive();
+    const dockBounds = dockWindow && !dockWindow.isDestroyed() ? dockWindow.getBounds() : getDockBounds();
+    const deskBounds = desktopWindow.getBounds();
+    const origin = {
+      x: Math.round(dockBounds.x + (Number.isFinite(pos?.clientX) ? pos.clientX : dockBounds.width / 2) - deskBounds.x),
+      y: Math.round(dockBounds.y + (Number.isFinite(pos?.clientY) ? pos.clientY : dockBounds.height - 46) - deskBounds.y),
+      size: Math.round(pos?.iconSize || configStore.get().dock?.iconSize || 52),
+    };
+    desktopWindow.webContents.send('desktop:command', { type: 'toggle-shelf-chest', origin });
+  });
+  ipcMain.on('desktop:chest-state', (_, open) => {
+    if (dockWindow && !dockWindow.isDestroyed()) {
+      dockWindow.webContents.send('dock:chest-state', { open: Boolean(open) });
+    }
+  });
   ipcMain.on('desktop:hide', () => desktopWindow?.hide());
   ipcMain.on('desktop:open-new-box', () => {
     showDesktopHub();
@@ -2069,11 +2281,11 @@ async function runVerificationCaptureIfRequested() {
 
 app.whenReady().then(async () => {
   configStore = new ConfigStore(app.getPath('userData'));
-  iconService = new IconService(app, PROJECT_ROOT);
+  iconService = new IconService(app, NATIVE_ROOT);
   desktopScanner = new DesktopScanner(app, iconService, configStore);
-  trashCleanerService = new TrashCleanerService(app, iconService, PROJECT_ROOT);
+  trashCleanerService = new TrashCleanerService(app, iconService, INSTALL_ROOT);
   cleanupStaleWindowSnaps();
-  audioService = new AudioService(PROJECT_ROOT, (frame) => {
+  audioService = new AudioService(NATIVE_ROOT, (frame) => {
     if (
       desktopWindow &&
       !desktopWindow.isDestroyed() &&
@@ -2083,7 +2295,7 @@ app.whenReady().then(async () => {
       desktopWindow.webContents.send('audio:frame', frame);
     }
   });
-  mediaService = new MediaService(app, PROJECT_ROOT, (st) => {
+  mediaService = new MediaService(app, NATIVE_ROOT, (st) => {
     if (desktopWindow && !desktopWindow.isDestroyed()) {
       desktopWindow.webContents.send('media:state', st);
     }
@@ -2095,7 +2307,7 @@ app.whenReady().then(async () => {
   };
   let lastActiveTaskbarHwnd = null;
   taskbarService = new TaskbarService(
-    PROJECT_ROOT,
+    NATIVE_ROOT,
     iconService.cacheDir,
     (groups) => {
       scheduleDockSync(40);
@@ -2118,7 +2330,7 @@ app.whenReady().then(async () => {
       }
     },
     (evt) => {
-      global.__playExternalMinimizeFx?.(evt);
+      global.__playExternalMinimizeFx?.(evt, { preHideIntercept: false });
     },
     (snapEvt) => {
       if (!snapEvt || !snapEvt.hwnd || !snapEvt.snapDataUrl || isQuitting) return;
@@ -2131,11 +2343,26 @@ app.whenReady().then(async () => {
         preSnapCache.delete(oldest);
       }
       if (fxWindow && !fxWindow.isDestroyed()) {
+        // Pre-attach transparent empty fxWindow in DWM BEFORE WM_LBUTTONUP minimizes the window,
+        // eliminating the 40-60ms hidden->showInactive() swapchain flash on custom-chrome apps!
+        if (pendingFxRuns.size === 0 && !verifying) {
+          const primary = screen.getPrimaryDisplay().bounds;
+          showFxOverlay(primary);
+          clearTimeout(preShowHideTimer);
+          preShowHideTimer = setTimeout(() => {
+            if (pendingFxRuns.size === 0 && fxWindow && !fxWindow.isDestroyed()) {
+              try { fxWindow.hide(); } catch {}
+            }
+          }, 1600);
+        }
         fxWindow.webContents.send('fx:prewarm-snap', {
           hwnd: snapEvt.hwnd,
           snapDataUrl: snapEvt.snapDataUrl,
         });
       }
+    },
+    (reqEvt) => {
+      global.__playExternalMinimizeFx?.(reqEvt, { preHideIntercept: true });
     }
   );
   syncTaskbarService();

@@ -10,6 +10,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Web.Script.Serialization;
+using Microsoft.Win32;
 
 // Read-only Windows 11 Taskbar window enumerator, window switcher, and fast
 // window-rect / snapshot helper for smooth minimize-to-Dock and restore animations.
@@ -36,8 +37,16 @@ internal static class TaskbarSync
     private const uint SRCCOPY = 0x00CC0020;
     private const int HALFTONE = 4;
     private const int WH_MOUSE_LL = 14;
+    private const int WM_MOUSEMOVE = 0x0200;
     private const int WM_LBUTTONDOWN = 0x0201;
+    private const int WM_LBUTTONUP = 0x0202;
+    private const uint WM_NCHITTEST = 0x0084;
+    private const int HTMINBUTTON = 8;
     private const uint GA_ROOT = 2;
+    private const uint SIGDN_NORMALDISPLAY = 0x00000000;
+    private const uint SIGDN_PARENTRELATIVEPARSING = 0x80018001;
+    private const uint SIGDN_DESKTOPABSOLUTEPARSING = 0x80028000;
+    private const uint SIGDN_FILESYSPATH = 0x80058000;
     private const uint EVENT_SYSTEM_FOREGROUND = 0x0003;
     private const uint EVENT_SYSTEM_MINIMIZESTART = 0x0016;
     private const uint EVENT_SYSTEM_MINIMIZEEND = 0x0017;
@@ -103,6 +112,9 @@ internal static class TaskbarSync
 
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
     static extern int SHEmptyRecycleBin(IntPtr hwnd, string pszRootPath, uint dwFlags);
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    static extern int SHGetNameFromIDList(IntPtr pidl, uint sigdnName, out IntPtr ppszName);
 
     [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr value);
     [DllImport("user32.dll")] static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
@@ -292,6 +304,182 @@ internal static class TaskbarSync
     private static int pendingClickX = 0;
     private static int pendingClickY = 0;
     private static long preSnapBusyHwnd = 0;
+    private static int pendingHoverX = 0;
+    private static int pendingHoverY = 0;
+    private static int lastHoverSignalTick = 0;
+    private static long hoveredMinBtnHwnd = 0;
+    private static int hoveredMinBtnX = 0;
+    private static int hoveredMinBtnY = 0;
+    private static int hoveredMinBtnTick = 0;
+    private static long interceptedMinHwnd = 0;
+    private static int interceptDownX = 0;
+    private static int interceptDownY = 0;
+
+    private sealed class TaskbarPinItem
+    {
+        public string name;
+        public string path;
+        public string aumid;
+        public bool isUwp;
+    }
+
+    private static string GetPidlName(IntPtr pidl, uint sigdn)
+    {
+        try
+        {
+            IntPtr p;
+            if (SHGetNameFromIDList(pidl, sigdn, out p) == 0 && p != IntPtr.Zero)
+            {
+                string s = Marshal.PtrToStringUni(p);
+                Marshal.FreeCoTaskMem(p);
+                return s ?? "";
+            }
+        }
+        catch { }
+        return "";
+    }
+
+    private static List<TaskbarPinItem> ReadWindowsTaskbarPins()
+    {
+        var list = new List<TaskbarPinItem>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        string pinnedRoot = Path.Combine(appData, @"Microsoft\Internet Explorer\Quick Launch\User Pinned");
+        string taskBarDir = Path.Combine(pinnedRoot, "TaskBar");
+        string implicitDir = Path.Combine(pinnedRoot, "ImplicitAppShortcuts");
+
+        // Index all .lnk files under TaskBar + ImplicitAppShortcuts (case-insensitive filename -> full path)
+        var lnkIndex = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            if (Directory.Exists(taskBarDir))
+            {
+                foreach (string f in Directory.GetFiles(taskBarDir, "*.lnk", SearchOption.TopDirectoryOnly))
+                {
+                    string fn = Path.GetFileName(f);
+                    if (!string.IsNullOrEmpty(fn) && !lnkIndex.ContainsKey(fn)) lnkIndex[fn] = f;
+                }
+            }
+            if (Directory.Exists(implicitDir))
+            {
+                foreach (string f in Directory.GetFiles(implicitDir, "*.lnk", SearchOption.AllDirectories))
+                {
+                    string fn = Path.GetFileName(f);
+                    if (!string.IsNullOrEmpty(fn) && !lnkIndex.ContainsKey(fn)) lnkIndex[fn] = f;
+                }
+            }
+        }
+        catch { }
+
+        // Read-only parse of HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Taskband\Favorites
+        // Captures ALL pinned apps in exact Windows 11 taskbar order (classic .lnk, ImplicitAppShortcuts, and Store/MSIX/UWP!)
+        try
+        {
+            byte[] fav = Registry.GetValue(
+                @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Taskband",
+                "Favorites",
+                null) as byte[];
+            if (fav != null && fav.Length > 5)
+            {
+                GCHandle h = GCHandle.Alloc(fav, GCHandleType.Pinned);
+                try
+                {
+                    IntPtr basePtr = h.AddrOfPinnedObject();
+                    int pos = 0;
+                    while (pos < fav.Length)
+                    {
+                        byte tag = fav[pos++];
+                        if (tag == 0xFF) break;
+                        if (pos + 4 > fav.Length) break;
+                        int len = BitConverter.ToInt32(fav, pos);
+                        pos += 4;
+                        if (len <= 0 || pos + len > fav.Length) break;
+
+                        IntPtr pidl = IntPtr.Add(basePtr, pos);
+                        pos += len;
+
+                        string disp = GetPidlName(pidl, SIGDN_NORMALDISPLAY).Trim();
+                        string fsPath = GetPidlName(pidl, SIGDN_FILESYSPATH).Trim();
+                        string relParse = GetPidlName(pidl, SIGDN_PARENTRELATIVEPARSING).Trim();
+                        string absParse = GetPidlName(pidl, SIGDN_DESKTOPABSOLUTEPARSING).Trim();
+
+                        string resolvedPath = "";
+                        string aumid = "";
+                        bool isUwp = false;
+
+                        if (!string.IsNullOrEmpty(fsPath) && File.Exists(fsPath))
+                        {
+                            resolvedPath = fsPath;
+                        }
+                        else if (!string.IsNullOrEmpty(relParse) && relParse.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase))
+                        {
+                            string found;
+                            if (lnkIndex.TryGetValue(relParse, out found) && File.Exists(found))
+                            {
+                                resolvedPath = found;
+                            }
+                        }
+                        else if (!string.IsNullOrEmpty(relParse) && relParse.IndexOf('!') > 0)
+                        {
+                            aumid = relParse;
+                            resolvedPath = "shell:AppsFolder\\" + aumid;
+                            isUwp = true;
+                        }
+                        else if (!string.IsNullOrEmpty(absParse) && absParse.IndexOf('!') > 0)
+                        {
+                            int bang = absParse.LastIndexOf('\\');
+                            aumid = bang >= 0 ? absParse.Substring(bang + 1) : absParse;
+                            resolvedPath = "shell:AppsFolder\\" + aumid;
+                            isUwp = true;
+                        }
+
+                        if (string.IsNullOrEmpty(resolvedPath)) continue;
+                        if (!seen.Add(resolvedPath)) continue;
+
+                        string finalName = !string.IsNullOrEmpty(disp)
+                            ? disp
+                            : (isUwp ? aumid : Path.GetFileNameWithoutExtension(resolvedPath));
+
+                        list.Add(new TaskbarPinItem
+                        {
+                            name = finalName,
+                            path = resolvedPath,
+                            aumid = aumid,
+                            isUwp = isUwp,
+                        });
+                    }
+                }
+                finally
+                {
+                    h.Free();
+                }
+            }
+        }
+        catch { }
+
+        // Fallback: include any remaining TaskBar .lnk files if Favorites registry value was unavailable
+        if (list.Count == 0 && Directory.Exists(taskBarDir))
+        {
+            try
+            {
+                foreach (string f in Directory.GetFiles(taskBarDir, "*.lnk", SearchOption.TopDirectoryOnly))
+                {
+                    if (!seen.Add(f)) continue;
+                    list.Add(new TaskbarPinItem
+                    {
+                        name = Path.GetFileNameWithoutExtension(f),
+                        path = f,
+                        aumid = "",
+                        isUwp = false,
+                    });
+                }
+            }
+            catch { }
+        }
+
+        return list;
+    }
 
     private static void MarkSelfMinimized(long hwndVal)
     {
@@ -299,6 +487,15 @@ internal static class TaskbarSync
         {
             SelfMinimizedTicks[hwndVal] = Environment.TickCount;
             KnownWindowWasVisible[hwndVal] = false;
+        }
+    }
+
+    private static int GetSelfMinimizedTick(long hwndVal)
+    {
+        lock (minimizeStateLock)
+        {
+            int t;
+            return SelfMinimizedTicks.TryGetValue(hwndVal, out t) ? t : 0;
         }
     }
 
@@ -958,17 +1155,26 @@ internal static class TaskbarSync
         Console.OutputEncoding = Encoding.UTF8;
 
         bool once = false;
+        bool dumpTaskbarPins = false;
         int parentPid = 0;
 
         for (int i = 0; i < args.Length; i++)
         {
             if (args[i] == "--once") once = true;
+            else if (args[i] == "--taskbar-pins") dumpTaskbarPins = true;
             else if (args[i] == "--icon-dir" && i + 1 < args.Length) iconCacheDir = args[++i];
             else if (parentPid == 0) int.TryParse(args[i], out parentPid);
         }
 
         if (parentPid > 0) excludePid = (uint)parentPid;
         var serializer = new JavaScriptSerializer { MaxJsonLength = 4 * 1024 * 1024 };
+
+        if (dumpTaskbarPins)
+        {
+            var pins = ReadWindowsTaskbarPins();
+            Console.WriteLine(serializer.Serialize(pins));
+            return 0;
+        }
 
         if (once)
         {
@@ -986,9 +1192,80 @@ internal static class TaskbarSync
         var wake = new AutoResetEvent(false);
         var preSnapTrigger = new AutoResetEvent(false);
         var preSnapDone = new ManualResetEvent(true);
+        var hoverProbeTrigger = new AutoResetEvent(false);
         var outLock = new object();
         bool forceBinCheck = true;
         uint hookThreadId = 0;
+
+        // Lightweight background hover probe: ONLY when cursor enters a window's top-right
+        // caption strip, checks WM_NCHITTEST == HTMINBUTTON (8) so standard minimize button clicks
+        // can play the zero-flash Dock-identical orb animation BEFORE ShowWindow(SW_MINIMIZE) hides the window!
+        var hoverProbeThread = new Thread(() =>
+        {
+            while (!stopRequested)
+            {
+                hoverProbeTrigger.WaitOne();
+                if (stopRequested) break;
+                try
+                {
+                    var pt = new POINT
+                    {
+                        X = Thread.VolatileRead(ref pendingHoverX),
+                        Y = Thread.VolatileRead(ref pendingHoverY),
+                    };
+                    IntPtr hAt = WindowFromPoint(pt);
+                    IntPtr root = hAt != IntPtr.Zero ? GetAncestor(hAt, GA_ROOT) : IntPtr.Zero;
+                    if (root == IntPtr.Zero || !IsWindow(root) || IsIconic(root))
+                    {
+                        Interlocked.Exchange(ref hoveredMinBtnHwnd, 0);
+                        continue;
+                    }
+                    uint pid;
+                    GetWindowThreadProcessId(root, out pid);
+                    if (pid == 0 || (excludePid != 0 && pid == excludePid))
+                    {
+                        Interlocked.Exchange(ref hoveredMinBtnHwnd, 0);
+                        continue;
+                    }
+                    RECT r;
+                    if (!TryGetWindowBounds(root, out r))
+                    {
+                        Interlocked.Exchange(ref hoveredMinBtnHwnd, 0);
+                        continue;
+                    }
+                    bool inZone =
+                        pt.X >= r.Left &&
+                        pt.X >= r.Right - 280 &&
+                        pt.X <= r.Right + 10 &&
+                        pt.Y >= r.Top - 8 &&
+                        pt.Y <= r.Top + 80;
+                    if (!inZone)
+                    {
+                        Interlocked.Exchange(ref hoveredMinBtnHwnd, 0);
+                        continue;
+                    }
+                    IntPtr lp = new IntPtr(((pt.Y & 0xFFFF) << 16) | (pt.X & 0xFFFF));
+                    IntPtr hitRes;
+                    if (SendMessageTimeout(root, WM_NCHITTEST, IntPtr.Zero, lp, SMTO_ABORTIFHUNG, 20, out hitRes) != IntPtr.Zero &&
+                        hitRes.ToInt32() == HTMINBUTTON)
+                    {
+                        Thread.VolatileWrite(ref hoveredMinBtnX, pt.X);
+                        Thread.VolatileWrite(ref hoveredMinBtnY, pt.Y);
+                        Thread.VolatileWrite(ref hoveredMinBtnTick, Environment.TickCount);
+                        Interlocked.Exchange(ref hoveredMinBtnHwnd, root.ToInt64());
+                    }
+                    else
+                    {
+                        Interlocked.Exchange(ref hoveredMinBtnHwnd, 0);
+                    }
+                }
+                catch
+                {
+                    Interlocked.Exchange(ref hoveredMinBtnHwnd, 0);
+                }
+            }
+        }) { IsBackground = true };
+        hoverProbeThread.Start();
 
         // Background pre-capture worker: when the user presses left mouse down in a window's
         // top-right titlebar button zone (— / □ / ×), captures the live 1:1 window pixels BEFORE
@@ -1120,18 +1397,104 @@ internal static class TaskbarSync
             IntPtr hMouseHook = IntPtr.Zero;
             keptMouseHookDelegate = (nCode, wParam, lParam) =>
             {
-                // Non-blocking <0.01ms check: ONLY records WM_LBUTTONDOWN coordinates and wakes
-                // background thread; NEVER blocks or modifies any mouse input!
-                if (nCode >= 0 && wParam == (IntPtr)WM_LBUTTONDOWN)
+                if (nCode >= 0)
                 {
-                    try
+                    int msgId = wParam.ToInt32();
+                    if (msgId == WM_MOUSEMOVE)
                     {
-                        var ms = (MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(MSLLHOOKSTRUCT));
-                        Interlocked.Exchange(ref pendingClickX, ms.pt.X);
-                        Interlocked.Exchange(ref pendingClickY, ms.pt.Y);
-                        preSnapTrigger.Set();
+                        int nowTick = Environment.TickCount;
+                        if (unchecked(nowTick - lastHoverSignalTick) >= 40)
+                        {
+                            try
+                            {
+                                var ms = (MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(MSLLHOOKSTRUCT));
+                                lastHoverSignalTick = nowTick;
+                                Interlocked.Exchange(ref pendingHoverX, ms.pt.X);
+                                Interlocked.Exchange(ref pendingHoverY, ms.pt.Y);
+                                hoverProbeTrigger.Set();
+                            }
+                            catch { }
+                        }
                     }
-                    catch { }
+                    else if (msgId == WM_LBUTTONDOWN)
+                    {
+                        try
+                        {
+                            var ms = (MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(MSLLHOOKSTRUCT));
+                            Interlocked.Exchange(ref pendingClickX, ms.pt.X);
+                            Interlocked.Exchange(ref pendingClickY, ms.pt.Y);
+                            preSnapTrigger.Set();
+
+                            // Surgical zero-flash intercept ONLY when cursor was confirmed on HTMINBUTTON (8)
+                            long hovHwnd = Interlocked.Read(ref hoveredMinBtnHwnd);
+                            if (hovHwnd != 0 &&
+                                unchecked(Environment.TickCount - Thread.VolatileRead(ref hoveredMinBtnTick)) <= 220 &&
+                                Math.Abs(ms.pt.X - Thread.VolatileRead(ref hoveredMinBtnX)) <= 16 &&
+                                Math.Abs(ms.pt.Y - Thread.VolatileRead(ref hoveredMinBtnY)) <= 16)
+                            {
+                                Interlocked.Exchange(ref interceptDownX, ms.pt.X);
+                                Interlocked.Exchange(ref interceptDownY, ms.pt.Y);
+                                Interlocked.Exchange(ref interceptedMinHwnd, hovHwnd);
+                                return new IntPtr(1);
+                            }
+                        }
+                        catch { }
+                    }
+                    else if (msgId == WM_LBUTTONUP)
+                    {
+                        long targetHv = Interlocked.Exchange(ref interceptedMinHwnd, 0);
+                        if (targetHv != 0)
+                        {
+                            try
+                            {
+                                var ms = (MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(MSLLHOOKSTRUCT));
+                                int dx = Math.Abs(ms.pt.X - Thread.VolatileRead(ref interceptDownX));
+                                int dy = Math.Abs(ms.pt.Y - Thread.VolatileRead(ref interceptDownY));
+                                if (dx <= 36 && dy <= 36)
+                                {
+                                    long capturedHv = targetHv;
+                                    ThreadPool.QueueUserWorkItem(_ =>
+                                    {
+                                        try
+                                        {
+                                            IntPtr th = new IntPtr(capturedHv);
+                                            if (!IsWindow(th) || IsIconic(th)) return;
+                                            if (Interlocked.Read(ref preSnapBusyHwnd) == capturedHv)
+                                            {
+                                                preSnapDone.WaitOne(45);
+                                            }
+                                            RECT rr;
+                                            if (!TryGetWindowBounds(th, out rr)) return;
+                                            var reqObj = new
+                                            {
+                                                hwnd = capturedHv,
+                                                x = rr.Left,
+                                                y = rr.Top,
+                                                width = Math.Max(120, rr.Right - rr.Left),
+                                                height = Math.Max(80, rr.Bottom - rr.Top),
+                                            };
+                                            int prevSelfMinTick = GetSelfMinimizedTick(capturedHv);
+                                            lock (outLock)
+                                            {
+                                                Console.WriteLine("MINIMIZE_REQ\t" + serializer.Serialize(reqObj));
+                                                Console.Out.Flush();
+                                            }
+                                            // Built-in 420ms failsafe: only fire if Electron never called MinimizeWindow
+                                            // (never re-minimizes if user quickly restored within 420ms!)
+                                            Thread.Sleep(420);
+                                            if (GetSelfMinimizedTick(capturedHv) == prevSelfMinTick && IsWindow(th) && !IsIconic(th))
+                                            {
+                                                MinimizeWindow(capturedHv);
+                                            }
+                                        }
+                                        catch { }
+                                    });
+                                }
+                            }
+                            catch { }
+                            return new IntPtr(1);
+                        }
+                    }
                 }
                 return CallNextHookEx(hMouseHook, nCode, wParam, lParam);
             };
@@ -1294,6 +1657,7 @@ internal static class TaskbarSync
             stopRequested = true;
             preSnapTrigger.Set();
             preSnapDone.Set();
+            hoverProbeTrigger.Set();
             if (hookThreadId != 0)
             {
                 try { PostThreadMessage(hookThreadId, WM_QUIT, IntPtr.Zero, IntPtr.Zero); } catch { }

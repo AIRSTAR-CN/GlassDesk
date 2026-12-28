@@ -242,10 +242,13 @@
 
     if (run.isMinimize) {
       if (!run.external && t >= 0.04) run.emitOnce('hide-real-window');
-      const stage1End = 0.35;
+      const stage1End = run.external ? 0.31 : 0.35;
 
       if (t < stage1End) {
-        const p = easeInOutCubic(t / stage1End);
+        // For external fallback (where OS already hid the window), launch immediately into motion
+        // (no zero-velocity hesitation at 100% size!) so it flows seamlessly without flashing!
+        const raw = t / stage1End;
+        const p = run.external ? (0.06 + 0.94 * easeOutCubic(raw)) : easeInOutCubic(raw);
         const curW = lerp(run.rect.width, 54, p);
         const curH = lerp(run.rect.height, 54, p);
         const curR = lerp(12, Math.min(curW, curH) / 2, Math.pow(p, 0.72));

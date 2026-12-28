@@ -85,6 +85,26 @@
     <div id="glass-backdrop-tint" class="glass-backdrop-tint"></div>
   </div>
 
+  <!-- Dock Chest-Open ("吐出来") 3-Card Horizontal Shelf Carousel Stage (Full-Hide Mode) -->
+  <div id="chest-stage" class="chest-stage hidden" aria-label="文件管理集" role="region">
+    <div id="chest-burst" class="chest-burst" aria-hidden="true"></div>
+    <div id="chest-tray-wrap" class="chest-tray-wrap">
+      <button id="chest-prev-btn" class="chest-nav-btn chest-nav-prev interactive-surface" title="向左滑动查看更多分类" aria-label="向左滑动">
+        <svg viewBox="0 0 20 20" fill="none"><path d="M12.5 5 7.5 10l5 5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+      <div id="chest-viewport" class="chest-viewport">
+        <div id="chest-track" class="chest-track"></div>
+      </div>
+      <button id="chest-next-btn" class="chest-nav-btn chest-nav-next interactive-surface" title="向右滑动查看更多分类" aria-label="向右滑动">
+        <svg viewBox="0 0 20 20" fill="none"><path d="M7.5 5 12.5 10l-5 5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+    </div>
+    <div id="chest-pager" class="chest-pager interactive-surface">
+      <div id="chest-dots" class="chest-dots"></div>
+      <span id="chest-hint" class="chest-hint">滑轮 / 拖拽左右切换 · 点击空白处收起</span>
+    </div>
+  </div>
+
   <!-- Center-Diffusion Expanded Modal Backdrop & Morphing Glass Container -->
   <div id="expanded-backdrop" class="expanded-backdrop hidden">
     <section id="expanded-modal" class="expanded-modal interactive-surface" role="dialog" aria-modal="true">
@@ -262,6 +282,16 @@
 
       <div class="settings-body">
         <div class="setting-section">
+          <h4>桌面整理模式</h4>
+          <div class="segmented-row" id="setting-organize-mode">
+            <button data-val="default" class="seg-btn">默认</button>
+            <button data-val="edge-peek" class="seg-btn">半隐藏</button>
+            <button data-val="dock-chest" class="seg-btn">全隐藏</button>
+          </div>
+          <p class="setting-desc" id="organize-mode-desc">默认在桌面完整显示所有磨砂分类框。</p>
+        </div>
+
+        <div class="setting-section">
           <div class="segmented-row">
             <button id="btn-new-box" class="seg-btn">新建分组</button>
             <button id="btn-layout-toggle" class="seg-btn">恢复自动排列</button>
@@ -349,6 +379,7 @@
             </label>
           </div>
           <div class="setting-inline-actions">
+            <button id="btn-add-dock-shortcut" class="glass-action-btn">+ 添加快捷方式 / 应用到 Dock</button>
             <button id="btn-import-taskbar-pins" class="glass-action-btn">一键同步 Windows 任务栏已固定应用</button>
           </div>
         </div>
@@ -535,6 +566,7 @@
   <script src="./audioWave.js"></script>
   <script src="./lyricsWheel.js"></script>
   <script src="./recycleModal.js"></script>
+  <script src="./chestCarousel.js"></script>
   <script src="./desktop.js"></script>
 </body>
 </html>

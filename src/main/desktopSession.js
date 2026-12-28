@@ -1,7 +1,10 @@
 const { spawn, execFile } = require('child_process');
 const path = require('path');
-const { screen } = require('electron');
-const native = name => path.resolve(__dirname, '../../native', name + '.exe');
+const { app, screen } = require('electron');
+const native = name => {
+  const base = app && app.isPackaged ? process.resourcesPath : path.resolve(__dirname, '../..');
+  return path.join(base, 'native', name + '.exe');
+};
 
 function snapshot(bounds) {
   return new Promise(resolve => {

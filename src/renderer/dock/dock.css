@@ -204,6 +204,47 @@ button:focus-visible { outline: 2px solid #ace5ff; outline-offset: 2px; }
   animation: appleCleanRipple 0.52s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
+/* Shelf Chest ("文件管理集") Playful Lid-Pop & Active Glow */
+.dock-item[data-id="util-shelf-chest"] .dock-icon-wrap {
+  transition: filter .16s, transform .22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.dock-item[data-id="util-shelf-chest"]:hover .dock-icon-wrap {
+  transform: translateY(-2px) scale(1.03);
+}
+.dock-item[data-id="util-shelf-chest"].is-chest-active .dock-icon-wrap {
+  filter: brightness(1.14) drop-shadow(0 0 11px rgba(105, 195, 255, 0.78));
+}
+.dock-item[data-id="util-shelf-chest"].is-chest-active .dock-running-dot {
+  opacity: 1;
+  transform: translateX(-50%) scale(1.1);
+}
+.dock-item.is-chest-open .dock-icon-wrap {
+  animation: appleChestOpen 0.50s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.dock-item.is-chest-open::after {
+  border-color: rgba(255, 255, 255, 0.94);
+  box-shadow: 0 0 16px rgba(125, 211, 252, 0.85);
+  animation: appleMergeRipple 0.46s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.dock-item.is-chest-close .dock-icon-wrap {
+  animation: appleChestClose 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes appleChestOpen {
+  0%   { transform: scale(1, 1); }
+  18%  { transform: translateY(4px) scale(1.16, 0.84); filter: brightness(1.12); }
+  48%  { transform: translateY(-13px) scale(0.92, 1.14); filter: brightness(1.28) drop-shadow(0 0 14px rgba(125, 211, 252, 0.88)); }
+  74%  { transform: translateY(2px) scale(1.05, 0.96); }
+  100% { transform: none; }
+}
+
+@keyframes appleChestClose {
+  0%   { transform: scale(1, 1); }
+  28%  { transform: translateY(5px) scale(1.15, 0.86); filter: brightness(1.15); }
+  64%  { transform: translateY(-3px) scale(0.96, 1.05); }
+  100% { transform: none; }
+}
+
 .dock-item.is-holding .dock-icon-wrap {
   transform: scale(0.91);
   filter: brightness(0.92);

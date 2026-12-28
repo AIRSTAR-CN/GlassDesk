@@ -1,9 +1,10 @@
 {
   "name": "glassdesk-win11",
-  "version": "0.1.0-beta.1",
+  "version": "0.1.0-beta.2",
   "description": "macOS-inspired frosted-glass desktop organizer, live taskbar Dock with liquid-orb fusion, symmetrical audio visualizer & vacuum Recycle Bin cleaner for Windows 11",
   "main": "src/main/main.js",
   "license": "MIT",
+  "author": "AIRSTAR-CN",
   "repository": {
     "type": "git",
     "url": "https://github.com/AIRSTAR-CN/GlassDesk.git"
@@ -13,10 +14,86 @@
     "url": "https://github.com/AIRSTAR-CN/GlassDesk/issues"
   },
   "scripts": {
-    "start": "electron ."
+    "start": "electron .",
+    "build:native": "powershell -NoProfile -ExecutionPolicy Bypass -File native/build.ps1",
+    "dist:dir": "electron-builder --win dir --x64",
+    "dist": "electron-builder --win nsis portable --x64"
   },
-  "dependencies": {},
+  "build": {
+    "appId": "com.airstar.glassdesk",
+    "productName": "GlassDesk",
+    "artifactName": "GlassDesk-${version}-${arch}-${target}.${ext}",
+    "asar": true,
+    "compression": "normal",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "package.json",
+      "src/**/*",
+      "assets/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "native/DesktopSessionV4.exe",
+        "to": "native/DesktopSessionV4.exe"
+      },
+      {
+        "from": "native/DesktopPositions.exe",
+        "to": "native/DesktopPositions.exe"
+      },
+      {
+        "from": "native/IconExtractor.exe",
+        "to": "native/IconExtractor.exe"
+      },
+      {
+        "from": "native/AudioCapture.exe",
+        "to": "native/AudioCapture.exe"
+      },
+      {
+        "from": "native/MediaSessionV2.exe",
+        "to": "native/MediaSessionV2.exe"
+      },
+      {
+        "from": "native/TaskbarSyncV12.exe",
+        "to": "native/TaskbarSyncV12.exe"
+      }
+    ],
+    "win": {
+      "icon": "assets/app-icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "requestedExecutionLevel": "asInvoker",
+      "signAndEditExecutable": true
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowElevation": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "GlassDesk",
+      "artifactName": "GlassDesk-${version}-Setup.exe"
+    },
+    "portable": {
+      "artifactName": "GlassDesk-${version}-Portable.exe"
+    }
+  },
   "devDependencies": {
-    "electron": "31.0.0"
+    "electron": "31.0.0",
+    "electron-builder": "^26.18.0"
   }
 }

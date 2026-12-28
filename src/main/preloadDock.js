@@ -1,6 +1,14 @@
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 contextBridge.exposeInMainWorld('dockAPI', {
+  getFilePath: (file) => {
+    try {
+      if (webUtils && typeof webUtils.getPathForFile === 'function') {
+        return webUtils.getPathForFile(file) || file?.path || '';
+      }
+    } catch {}
+    return file?.path || '';
+  },
   getDockData: () => ipcRenderer.invoke('dock:get-data'),
   launchItem: (itemPath) => ipcRenderer.invoke('shell:open-item', itemPath),
   revealItem: (itemPath) => ipcRenderer.invoke('shell:reveal-item', itemPath),
@@ -10,14 +18,17 @@ contextBridge.exposeInMainWorld('dockAPI', {
   minimizeWindow: (hwnd) => ipcRenderer.invoke('dock:minimize-window', hwnd),
   closeWindow: (hwnd) => ipcRenderer.invoke('dock:close-window', hwnd),
   pinItem: (item) => ipcRenderer.invoke('dock:pin-item', item),
+  pickDockShortcut: () => ipcRenderer.invoke('dock:pick-shortcut'),
   unpinItem: (itemId) => ipcRenderer.invoke('dock:unpin-item', itemId),
   reorderItems: (orderedIds) => ipcRenderer.invoke('dock:reorder', orderedIds),
   reorderOpenItems: (orderedIds) => ipcRenderer.invoke('dock:reorder-open', orderedIds),
   toggleDesktopHub: () => ipcRenderer.send('desktop:toggle-hub'),
+  toggleShelfChest: (pos) => ipcRenderer.send('desktop:toggle-shelf-chest', pos),
   openNewBox: () => ipcRenderer.send('desktop:open-new-box'),
   openSpotlight: () => ipcRenderer.send('desktop:open-spotlight'),
   openSettings: () => ipcRenderer.send('desktop:open-settings'),
   openRecycleCleaner: () => ipcRenderer.send('desktop:open-recycle-cleaner'),
+  updateConfig: (patch) => ipcRenderer.invoke('config:update', patch),
   openRecycleBin: () => ipcRenderer.invoke('shell:open-recycle-bin'),
   emptyRecycleBin: () => ipcRenderer.invoke('shell:empty-recycle-bin'),
   reportTrashRect: (rect) => ipcRenderer.send('dock:trash-rect-reply', rect),
@@ -50,6 +61,11 @@ contextBridge.exposeInMainWorld('dockAPI', {
     const handler = (_, st) => cb(st);
     ipcRenderer.on('dock:vacuum-state', handler);
     return () => ipcRenderer.removeListener('dock:vacuum-state', handler);
+  },
+  onChestState: (cb) => {
+    const handler = (_, st) => cb(st);
+    ipcRenderer.on('dock:chest-state', handler);
+    return () => ipcRenderer.removeListener('dock:chest-state', handler);
   },
   onRequestTrashRect: (cb) => {
     const handler = () => cb();

@@ -10,8 +10,8 @@ try {
     if ($LASTEXITCODE) { throw "IconExtractor compilation failed" }
     & "$net\csc.exe" /nologo /target:exe /optimize+ /out:AudioCapture.exe AudioCapture.cs
     if ($LASTEXITCODE) { throw "AudioCapture compilation failed" }
-    & "$net\csc.exe" /nologo /target:exe /optimize+ /out:TaskbarSyncV11.exe /reference:System.Drawing.dll /reference:System.Web.Extensions.dll TaskbarSync.cs
-    if ($LASTEXITCODE) { throw "TaskbarSyncV11 compilation failed" }
+    & "$net\csc.exe" /nologo /target:exe /optimize+ /out:TaskbarSyncV12.exe /reference:System.Drawing.dll /reference:System.Web.Extensions.dll TaskbarSync.cs
+    if ($LASTEXITCODE) { throw "TaskbarSyncV12 compilation failed" }
     & "$net\csc.exe" /nologo /target:exe /optimize+ /out:MediaSessionV2.exe /reference:System.Drawing.dll "/reference:$net\System.Runtime.dll" /reference:System.Web.Extensions.dll "/reference:C:\Windows\System32\WinMetadata\Windows.Foundation.winmd" "/reference:C:\Windows\System32\WinMetadata\Windows.Media.winmd" "/reference:C:\Windows\System32\WinMetadata\Windows.Storage.winmd" MediaSession.cs
     if ($LASTEXITCODE) { throw "MediaSessionV2 compilation failed" }
 } finally { Pop-Location }
