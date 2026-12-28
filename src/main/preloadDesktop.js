@@ -38,6 +38,8 @@ contextBridge.exposeInMainWorld('glassAPI', {
   emptySystemRecycleBin: () => ipcRenderer.invoke('shell:empty-recycle-bin'),
   getMediaState: () => ipcRenderer.invoke('media:get-state'),
   controlMedia: (action) => ipcRenderer.invoke('media:control', action),
+  getAutoStart: () => ipcRenderer.invoke('system:get-autostart'),
+  setAutoStart: (enabled) => ipcRenderer.invoke('system:set-autostart', enabled),
   introComplete: () => ipcRenderer.send('desktop:intro-complete'),
   notifyChestState: (open) => ipcRenderer.send('desktop:chest-state', Boolean(open)),
   hideHub: () => ipcRenderer.send('desktop:hide'),

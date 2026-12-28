@@ -1,6 +1,7 @@
 # Dependencies & build output
 node_modules/
 dist/
+dist-out/
 
 # Local backups & temporary verification artifacts
 backups/

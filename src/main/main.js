@@ -33,6 +33,56 @@ try {
   app.setPath('userData', path.join(app.getPath('appData'), 'glassdesk-win11'));
 } catch {}
 const DOCK_WINDOW_HEIGHT = 360;
+
+function getStartupShortcutPath() {
+  return path.join(
+    app.getPath('appData'),
+    'Microsoft',
+    'Windows',
+    'Start Menu',
+    'Programs',
+    'Startup',
+    'GlassDesk.lnk'
+  );
+}
+
+function isAutoStartEnabled() {
+  try {
+    return fs.existsSync(getStartupShortcutPath());
+  } catch {
+    return false;
+  }
+}
+
+function setAutoStartEnabled(enabled) {
+  const lnkPath = getStartupShortcutPath();
+  try {
+    if (enabled) {
+      const dir = path.dirname(lnkPath);
+      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+      const target = app.isPackaged
+        ? (process.env.PORTABLE_EXECUTABLE_FILE || app.getPath('exe'))
+        : path.join(PROJECT_ROOT, 'start-glassdesk.vbs');
+      const iconPath = app.isPackaged
+        ? target
+        : path.join(PROJECT_ROOT, 'assets', 'app-icon.ico');
+      const ok = shell.writeShortcutLink(lnkPath, 'create', {
+        target,
+        cwd: path.dirname(target),
+        description: 'GlassDesk 磨砂桌面管理',
+        icon: fs.existsSync(iconPath) ? iconPath : undefined,
+        iconIndex: 0,
+      });
+      if (!ok) return { ok: false, enabled: isAutoStartEnabled() };
+    } else if (fs.existsSync(lnkPath)) {
+      fs.unlinkSync(lnkPath);
+    }
+    if (tray) rebuildTray();
+    return { ok: true, enabled: isAutoStartEnabled() };
+  } catch (err) {
+    return { ok: false, enabled: isAutoStartEnabled(), error: err.message };
+  }
+}
 const { watchWindow, snapshot } = require('./desktopSession');
 const verifying = process.argv.some(arg => arg.startsWith('--verify-dir='));
 let session = () => {};
@@ -811,6 +861,12 @@ function setupTray() {
         click: () => broadcastDesktopRefresh(),
       },
       {
+        label: '开机自动启动 GlassDesk',
+        type: 'checkbox',
+        checked: isAutoStartEnabled(),
+        click: () => setAutoStartEnabled(!isAutoStartEnabled()),
+      },
+      {
         label: '打开设置',
         click: () => {
           showDesktopHub();
@@ -890,6 +946,14 @@ function registerIpcHandlers() {
       config: configStore.get(),
       hasSystemWallpaper: Boolean(systemWallpaperPath && !/WallpaperEngineOverride/i.test(systemWallpaperPath) && fs.existsSync(systemWallpaperPath)),
     };
+  });
+
+  ipcMain.handle('system:get-autostart', () => {
+    return { enabled: isAutoStartEnabled() };
+  });
+
+  ipcMain.handle('system:set-autostart', (_, enabled) => {
+    return setAutoStartEnabled(Boolean(enabled));
   });
 
   ipcMain.handle('desktop:refresh', async () => {

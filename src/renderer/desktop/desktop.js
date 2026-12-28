@@ -1120,6 +1120,10 @@
   async function openSettings() {
     hideContextMenu();
     syncSettingsUI();
+    api.getAutoStart?.().then((res) => {
+      const el = document.getElementById('chk-auto-start');
+      if (el && res) el.checked = Boolean(res.enabled);
+    }).catch(() => {});
     await prepareAndShowBackdrop(320);
     settingsBackdrop.classList.remove('hidden');
   }
@@ -1618,6 +1622,16 @@
       applyConfig(next);
       syncSurface();
       showToast('歌词转盘已重置到桌面居中位置');
+    });
+    document.getElementById('chk-auto-start')?.addEventListener('change', async (e) => {
+      const want = e.target.checked;
+      const res = await window.glassAPI.setAutoStart(want);
+      e.target.checked = Boolean(res?.enabled);
+      if (res && res.ok) {
+        showToast(res.enabled ? '已开启开机自动启动（写入启动文件夹，不改注册表）' : '已关闭开机自动启动');
+      } else {
+        showToast('开机自启设置失败，请检查启动文件夹权限');
+      }
     });
     document.getElementById('chk-public-desktop').addEventListener('change', async (e) => {
       await window.glassAPI.updateConfig({ showPublicDesktop: e.target.checked });

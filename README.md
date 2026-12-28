@@ -78,13 +78,10 @@ npm install
 - **命令行启动**：执行 `npm start` 或双击 `start-glassdesk.bat`
 - **自行打包为 Windows `.exe`**：执行 `npm run dist`（输出至 `dist/` 目录）
 
-### 开机自启（手动配置 · 零注册表）
-GlassDesk 不主动写入注册表或系统启动项。如需开机自动静默启动，可按以下步骤通过 Windows 启动文件夹手动配置：
-1. 在项目根目录右键 `start-glassdesk.vbs`，选择 **「显示更多选项 → 创建快捷方式」**（请创建快捷方式，**不要**把 `start-glassdesk.vbs` 原文件直接移走）；
-2. 按 `Win + R` 打开运行窗口，输入 `shell:startup` 并回车，打开当前用户的 Windows 启动文件夹；
-3. 将第 1 步创建的快捷方式移入该启动文件夹即可，下次登录 Windows 时会自动静默启动。
-
-> **取消开机自启**：再次按 `Win + R` 输入 `shell:startup` 打开启动文件夹，删除其中的 `start-glassdesk.vbs` 快捷方式即可（也可在「任务管理器 → 启动应用」中随时禁用）。
+### 开机自启（一键开关 · 零注册表）
+GlassDesk 不写入 Windows 注册表启动项，统一通过当前用户的 Windows 启动文件夹（`shell:startup`）管理：
+- **安装包自动配置**：运行 `GlassDesk-0.1.0-beta.2-Setup.exe` 时，安装完成页面**默认勾选「开机自动启动 GlassDesk」**（按需取消即可），卸载时会自动清理启动快捷方式；
+- **软件内随时开关**：打开 **设置 → 桌面交互与系统安全 → 开机自动启动 GlassDesk**（或右键系统托盘图标勾选），一键开关（安装版、单文件便携版与源码运行均支持）。
 
 > 如需自行重新编译全部 C# 原生模块，请先退出运行中的 GlassDesk，再在 64 位 Windows PowerShell 中执行：
 > ```powershell
