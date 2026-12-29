@@ -376,10 +376,10 @@ internal static class MediaSessionHelper
             }
             catch (COMException) { }
             finally { Release(list); Release(devices); }
-            // A closed stream stops immediately. Allow short gaps when the
-            // player leaves the stream running with zero-valued samples.
+            // A closed stream stops immediately. Keep grace short (220ms) so network
+            // buffering stalls freeze the fallback clock instead of drifting ahead.
             if (!active) lastSound.Reset();
-            return lastSound.IsRunning && lastSound.ElapsedMilliseconds < 800 ? "Playing" : "Paused";
+            return lastSound.IsRunning && lastSound.ElapsedMilliseconds < 220 ? "Playing" : "Paused";
         }
     }
 
@@ -655,6 +655,18 @@ internal static class MediaSessionHelper
             }
         }
         catch { }
+
+        // Never let a paused/idle browser tab (e.g. Douyin open in Edge/Chrome) hijack NetEase!
+        // When NetEase is running: prefer NetEase whenever NetEase is playing OR the GSMTC session is not playing.
+        if (!IsNetEaseAppId(appId))
+        {
+            var neFb = TryFallbackNetEaseWindowTitle();
+            if (neFb != null && (neFb.status == "Playing" || status != "Playing"))
+            {
+                lock (sessionLock) { activeSession = null; }
+                return neFb;
+            }
+        }
 
         if (string.IsNullOrEmpty(title))
         {

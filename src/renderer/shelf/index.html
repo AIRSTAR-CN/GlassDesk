@@ -1,0 +1,12 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:">
+<title>文件中转站</title><link rel="stylesheet" href="./shelf.css"></head>
+<body><main>
+<header><svg width="28" height="28" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M4 12l4-7h12l4 7v10H4zM4 13h6l2 3h4l2-3h6"/></svg><h1>文件中转站</h1><span id="count">0</span>
+<button id="add" title="添加文件">＋</button><button id="hide" title="收起，保留暂存">×</button></header>
+<div class="bar"><label><input id="all" type="checkbox">全选</label><span id="selected"></span><button id="remove" title="不删除磁盘文件">移出暂存</button></div>
+<section id="list"></section>
+<div id="empty"><strong>将文件拖到这里</strong><span>可以分多次、从不同文件夹收集</span><span>只暂存路径，退出软件后清空</span></div>
+<div id="status" role="status"></div>
+<footer><button id="drag" draggable="true" title="拖到资源管理器，按住 Ctrl 复制">⠿ 拖出所选</button><button id="move">移动到…</button><button id="copy">复制到…</button></footer>
+</main><script src="./shelf.js"></script></body></html>

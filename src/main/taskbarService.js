@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
-const { spawn, execFileSync } = require('child_process');
+const { spawn, execFile } = require('child_process');
+const execFileAsync = require('util').promisify(execFile);
 
 function normalizeExeKey(win) {
   if (win.isRecycleBin) return 'special:recyclebin';
@@ -62,112 +63,95 @@ function groupWindowsByApp(windows) {
  * Uses GlassDeskNative.exe --taskbar-pins (falling back to TaskbarSyncV12.exe) to parse
  * Taskband\Favorites PIDLs + User Pinned\TaskBar + ImplicitAppShortcuts.
  */
-function readWindowsTaskbarPinnedApps(electronShell, projectRoot) {
-  const results = [];
-  const seenPaths = new Set();
-
-  const unifiedExe = projectRoot ? path.join(projectRoot, 'native', 'GlassDeskNative.exe') : '';
-  const legacyExe = projectRoot ? path.join(projectRoot, 'native', 'TaskbarSyncV12.exe') : '';
-  const exePath = (unifiedExe && fs.existsSync(unifiedExe)) ? unifiedExe : legacyExe;
-  if (exePath && fs.existsSync(exePath)) {
+async function readWindowsTaskbarPinnedApps(electronShell, projectRoot) {
+  const rows = new Map();
+  const add = row => {
+    const file = String(row?.path || '').trim();
+    if (file && !rows.has(file.toLowerCase())) rows.set(file.toLowerCase(), { ...row, path: file });
+  };
+  for (const name of ['GlassDeskNative.exe', 'TaskbarSyncV12.exe']) {
+    if (!projectRoot) break;
     try {
-      const rawOut = execFileSync(exePath, ['--taskbar-pins'], {
-        windowsHide: true,
-        encoding: 'utf8',
-        timeout: 3500,
-        maxBuffer: 2 * 1024 * 1024,
+      const { stdout } = await execFileAsync(path.join(projectRoot, 'native', name), ['--taskbar-pins'], {
+        windowsHide: true, encoding: 'utf8', timeout: 3500, maxBuffer: 4 * 1024 * 1024,
       });
-      const parsed = JSON.parse(String(rawOut || '[]').trim() || '[]');
-      if (Array.isArray(parsed)) {
-        for (const row of parsed) {
-          if (!row || !row.path) continue;
-          const fullPath = String(row.path).trim();
-          const low = fullPath.toLowerCase();
-          if (!fullPath || seenPaths.has(low)) continue;
-          seenPaths.add(low);
-
-          let targetPath = fullPath;
-          let processName = '';
-          const isUwp = Boolean(row.isUwp) || fullPath.toLowerCase().startsWith('shell:appsfolder\\');
-          if (!isUwp && path.extname(fullPath).toLowerCase() === '.lnk') {
-            try {
-              const link = electronShell.readShortcutLink(fullPath);
-              if (link && link.target && fs.existsSync(link.target)) {
-                targetPath = link.target;
-                processName = path.basename(link.target).toLowerCase();
-              }
-            } catch {}
-          } else if (!isUwp && path.extname(fullPath).toLowerCase() === '.exe') {
-            processName = path.basename(fullPath).toLowerCase();
-          }
-
-          results.push({
-            id: `tb-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-            name: String(row.name || path.basename(fullPath, path.extname(fullPath))),
-            path: fullPath,
-            targetPath,
-            processName,
-            aumid: row.aumid || '',
-            isUwp,
-            fallbackIcon: 'app',
-          });
-        }
-      }
-    } catch {}
-  }
-
-  if (results.length > 0) return results;
-
-  // Fallback: scan User Pinned\TaskBar + ImplicitAppShortcuts .lnk files directly
-  const pinnedRoot = path.join(
-    process.env.APPDATA || '',
-    'Microsoft',
-    'Internet Explorer',
-    'Quick Launch',
-    'User Pinned'
-  );
-  const dirs = [path.join(pinnedRoot, 'TaskBar')];
-  const impDir = path.join(pinnedRoot, 'ImplicitAppShortcuts');
-  if (fs.existsSync(impDir)) {
-    try {
-      for (const sub of fs.readdirSync(impDir, { withFileTypes: true })) {
-        if (sub.isDirectory()) dirs.push(path.join(impDir, sub.name));
-      }
-    } catch {}
-  }
-
-  for (const dir of dirs) {
-    if (!dir || !fs.existsSync(dir)) continue;
-    let entries = [];
-    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { continue; }
-    for (const ent of entries) {
-      if (!ent.isFile()) continue;
-      const ext = path.extname(ent.name).toLowerCase();
-      if (ext !== '.lnk') continue;
-      const fullPath = path.join(dir, ent.name);
-      if (seenPaths.has(fullPath.toLowerCase())) continue;
-      seenPaths.add(fullPath.toLowerCase());
-      const displayName = ent.name.slice(0, -ext.length);
-      let targetPath = fullPath;
-      let processName = '';
-      try {
-        const link = electronShell.readShortcutLink(fullPath);
-        if (link && link.target && fs.existsSync(link.target)) {
-          targetPath = link.target;
-          processName = path.basename(link.target).toLowerCase();
-        }
-      } catch {}
-      results.push({
-        id: `tb-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        name: displayName,
-        path: fullPath,
-        targetPath,
-        processName,
-        fallbackIcon: 'app',
-      });
+      const parsed = JSON.parse(stdout.replace(/^\uFEFF/, ''));
+      if (Array.isArray(parsed)) parsed.forEach(add);
+      if (rows.size) break;
+    } catch (err) {
+      if (err.code !== 'ENOENT') console.warn('[Taskbar] Native import failed:', err.message);
     }
   }
+
+  // Supplement partial native results. ImplicitAppShortcuts can also contain
+  // unpinned apps, so only enumerate that cache as a last resort.
+  const root = path.join(process.env.APPDATA || '', 'Microsoft', 'Internet Explorer', 'Quick Launch', 'User Pinned');
+  const dirs = [path.join(root, 'TaskBar')];
+  const entries = dir => fs.promises.readdir(dir, { withFileTypes: true }).catch(() => []);
+  if (!rows.size) {
+    const implicit = path.join(root, 'ImplicitAppShortcuts');
+    for (const sub of await entries(implicit)) if (sub.isDirectory()) dirs.push(path.join(implicit, sub.name));
+  }
+  for (const dir of dirs) {
+    for (const ent of await entries(dir)) {
+      if (ent.isFile() && /\.lnk$/i.test(ent.name)) add({ path: path.join(dir, ent.name) });
+    }
+  }
+
+  const results = [];
+  for (const row of rows.values()) {
+    const ext = path.extname(row.path);
+    let targetPath = row.path;
+    if (ext.toLowerCase() === '.lnk') {
+      // Electron's shell API is synchronous. Yield between shortcuts.
+      await new Promise(resolve => setImmediate(resolve));
+      try { targetPath = electronShell.readShortcutLink(row.path).target || row.path; } catch {}
+    }
+    results.push({
+      id: 'tb-' + require('crypto').randomUUID(),
+      name: String(row.name || path.basename(row.path, ext)),
+      path: row.path, targetPath,
+      processName: /\.exe$/i.test(targetPath) ? path.basename(targetPath).toLowerCase() : '',
+      aumid: row.aumid || '',
+      isUwp: Boolean(row.isUwp) || /^shell:appsfolder\\/i.test(row.path),
+      fallbackIcon: 'app',
+    });
+  }
   return results;
+}
+
+// Resolve the original .lnk even for older pins that already have targetPath.
+// Arguments can contain case-sensitive URLs or profile names. Never persist them.
+function pinIndex(items, shell) {
+  const keys = new Set();
+  function add(pin) {
+    const file = String(pin.path || '');
+    const raw = file.toLowerCase();
+    if (!raw || keys.has('file:' + raw)) return false;
+    let target = pin.targetPath || file;
+    let args = '';
+    let appId = pin.aumid || '';
+    if (/\.lnk$/i.test(file)) {
+      try {
+        const link = shell.readShortcutLink(file);
+        target = link.target || file;
+        args = String(link.args || '').trim();
+        appId = appId || link.appUserModelId || '';
+      } catch { target = file; }
+    }
+    target = String(target).toLowerCase();
+    if (target.startsWith('shell:appsfolder\\')) appId = target.slice('shell:appsfolder\\'.length);
+    const identity = appId && String(appId).includes('!')
+      ? ['app', String(appId).toLowerCase(), args]
+      : ['target', target, args, args ? String(appId).toLowerCase() : ''];
+    const key = JSON.stringify(identity);
+    if (keys.has(key)) return false;
+    keys.add('file:' + raw);
+    keys.add(key);
+    return true;
+  }
+  items.forEach(add);
+  return add;
 }
 
 class TaskbarService {
@@ -446,4 +430,4 @@ class TaskbarService {
   }
 }
 
-module.exports = { TaskbarService, readWindowsTaskbarPinnedApps };
+module.exports = { pinIndex, TaskbarService, readWindowsTaskbarPinnedApps };

@@ -85,6 +85,7 @@ const LyricsWheel = (() => {
       const lw = fullCfg.lyricsWheel || {};
       cfg = {
         enabled: lw.enabled !== false,
+        karaoke: !!fullCfg.karaoke,
         coverMode: lw.coverMode || 'album',
         fontColor: lw.fontColor || '#F4F9FF',
         position: lw.position || null,
@@ -104,20 +105,73 @@ const LyricsWheel = (() => {
       }
     }
 
+    const rotor=discWrap.querySelector('.lw-disc-rotor');
+    let lastSpin=null,spinFrame=0,retireTimer;
+    function spin(playing) {
+      if(lastSpin===playing)return;
+      lastSpin=playing;
+      cancelAnimationFrame(spinFrame);
+      const vinyl=rotor.getAnimations().find(a=>a.animationName==='lwVinylSpin');
+      if(!vinyl)return;
+      if(playing || occluded || matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        vinyl.playbackRate=1;
+        rotor.style.animationPlayState=playing?'running':'paused';
+        return;
+      }
+      rotor.style.animationPlayState='running';
+      const begin=performance.now();
+      function coast(t){
+        const fraction=clamp((t-begin)/970,0,1);
+        if(fraction>=1 || occluded){
+          rotor.style.animationPlayState='paused';
+          vinyl.playbackRate=1;
+          return;
+        }
+        vinyl.playbackRate=(1-fraction)**2;
+        spinFrame=requestAnimationFrame(coast);
+      }
+      spinFrame=requestAnimationFrame(coast);
+    }
+    function retireCover(){
+      const old=rotor.querySelector('.retiring');
+      if(!old)return;
+      clearTimeout(retireTimer);
+      const fade=old.animate([{opacity:1},{opacity:0}],{duration:matchMedia('(prefers-reduced-motion: reduce)').matches?1:560,fill:'forwards'});
+      fade.finished.catch(()=>{}).finally(()=>old.remove());
+    }
     function syncDiscVisuals() {
       const url = media.hasSession ? media.coverUrl : null;
       if (url !== requestedCover) {
         requestedCover = url;
         decodedCover = null;
+        if(discImg.hasAttribute('src')&&!discImg.classList.contains('hidden')){
+          rotor.querySelector('.retiring')?.remove();
+          const old=discImg.cloneNode(false);
+          old.removeAttribute('id');
+          old.classList.add('retiring');
+          discImg.after(old);
+          clearTimeout(retireTimer);
+          retireTimer=setTimeout(retireCover,1300);
+        }
         discImg.removeAttribute('src');
+        if(!url)Liquid.artwork(null);
         if (url) {
           // Decode outside the DOM so a failed cover never becomes a file icon.
           // A late response for the previous song cannot replace the current disc.
           const image = new Image();
+          image.crossOrigin='anonymous';
           image.onload = () => {
             if (url !== requestedCover || !image.naturalWidth) return;
             decodedCover = url;
+            Liquid.artwork(image);
             syncDiscVisuals();
+            retireCover();
+          };
+          image.onerror=()=>{
+            if(url!==requestedCover)return;
+            if(image.hasAttribute('crossorigin')){
+              image.removeAttribute('crossorigin'); image.src=url;
+            }else{Liquid.artwork(null);retireCover();}
           };
           image.src = url;
         }
@@ -128,7 +182,9 @@ const LyricsWheel = (() => {
 
       discWrap.classList.toggle('mode-colorless', !showImg || mode === 'colorless');
       discWrap.classList.toggle('mode-grayscale', showImg && mode === 'grayscale');
-      discWrap.classList.toggle('is-playing', Boolean(media.hasSession && media.status === 'Playing'));
+      const spinning=Boolean(media.hasSession && media.status === 'Playing' && !media.buffering && cfg.enabled);
+      discWrap.classList.toggle('is-playing',spinning);
+      spin(spinning);
 
       if (showImg) {
         if (discImg.getAttribute('src') !== media.coverUrl) {
@@ -182,10 +238,11 @@ const LyricsWheel = (() => {
     function getLivePositionMs() {
       if (!media.hasSession) return 0;
       let pos = Number(media.positionMs) || 0;
-      if (media.status === 'Playing') {
-        // The helper normally reports at least once every 1.2 s. Never
-        // free-run through the song if the helper or media session disappears.
-        pos += clamp(Date.now() - (media.sampledAtMs || Date.now()), 0, 3600);
+      if (media.status === 'Playing' && !media.buffering) {
+        // In NetEase CDP bridge mode, native decoder ticks every ~180ms; keep drift clamp tight (550ms)
+        // so network buffering freezes cleanly instead of running ahead.
+        const maxDrift = media.preciseSync ? 550 : 3600;
+        pos += clamp(Date.now() - (media.sampledAtMs || Date.now()), 0, maxDrift);
       }
       pos += cfg.offsetMs || 0;
       if (media.durationMs > 0) pos = clamp(pos, 0, media.durationMs);
@@ -265,10 +322,42 @@ const LyricsWheel = (() => {
 
     // One pass per line, with a short hold at each end. Derive the offset
     // from media time so a pause, seek or delayed lyrics response stays in sync.
+    function highlight(el,line,posMs,end) {
+      const span=el.querySelector('.lw-line-main > span');
+      if(!cfg.karaoke){
+        if(el.timings){ span.textContent=line.text; el.timings=null; }
+        return;
+      }
+      if(!el.timings){
+        const glyphs=typeof Intl.Segmenter==='function'
+          ? Array.from(new Intl.Segmenter(undefined,{granularity:'grapheme'}).segment(line.text),part=>part.segment)
+          : Array.from(line.text);
+        const step=(end-line.timeMs)/Math.max(1,glyphs.length);
+        const words=line.words?.length?line.words:glyphs.map((text,j)=>({
+          text,start:line.timeMs+j*step,end:line.timeMs+(j+1)*step,
+        }));
+        const frag=document.createDocumentFragment();
+        el.timings=words.map(w=>{
+          const node=document.createElement('span');
+          node.textContent=w.text;
+          node.className='sung';
+          frag.append(node);
+          return {node,start:w.start,end:w.end,amount:-1};
+        });
+        span.replaceChildren(frag);
+      }
+      for(const word of el.timings){
+        const amount=Math.round(100*clamp((posMs-word.start)/Math.max(1,word.end-word.start),0,1));
+        if(word.amount===amount)continue;
+        word.amount=amount;
+        word.node.style.setProperty('--sung',amount+'%');
+      }
+    }
     function scrollCurrentLine(el, lines, i, posMs) {
       const start = lines[i].timeMs;
       let end = lines[i + 1]?.timeMs ?? media.durationMs;
       if (!(end > start)) end = start + 8500;
+      highlight(el, lines[i], posMs, end);
       const duration = end - start;
       const hold = Math.min(520, duration * .14);
       const tail = Math.min(480, duration * .16);
@@ -343,9 +432,9 @@ const LyricsWheel = (() => {
         const tiltDeg = -alphaDeg * 0.68;
 
         const isCurrent = absDiff < 0.42;
-        const scale = clamp(1.06 - absDiff * 0.115, 0.72, 1.06);
+        // Never upscale above 1.0x so the active lyric line renders at 1:1 native DPI without bitmap blur!
+        const scale = clamp(1.0 - absDiff * 0.11, 0.74, 1.0);
         const opacity = absDiff >= 2.85 ? 0 : clamp(1 - Math.pow(absDiff / 2.75, 1.45), 0, 1);
-        const blurPx = absDiff < 0.35 ? 0 : clamp((absDiff - 0.35) * 0.65, 0, 1.6);
 
         el.classList.toggle('is-active', isCurrent);
         el.style.width = LINE_WIDTH + 'px';
@@ -353,13 +442,16 @@ const LyricsWheel = (() => {
           scrollCurrentLine(el, lines, i, posMs);
         } else if (el.tracks) {
           for (const track of el.tracks) track.text.style.transform = '';
+          if (el.timings) { el.tracks[0].text.textContent=lines[i].text; el.timings=null; }
           el.tracks = null;
         }
         el.style.opacity = opacity.toFixed(3);
-        el.style.filter = blurPx > 0.05 ? `blur(${blurPx.toFixed(2)}px)` : 'none';
-        el.style.transform =
-          `translate3d(${(anchorX - LINE_WIDTH).toFixed(1)}px, ${(anchorY - 22).toFixed(1)}px, 0) ` +
-          `rotate(${tiltDeg.toFixed(2)}deg) scale(${scale.toFixed(3)})`;
+        el.style.filter = 'none';
+        const tx = isCurrent && absDiff < 0.02 ? Math.round(anchorX - LINE_WIDTH) : (anchorX - LINE_WIDTH).toFixed(1);
+        const ty = isCurrent && absDiff < 0.02 ? Math.round(anchorY - 22) : (anchorY - 22).toFixed(1);
+        el.style.transform = isCurrent && absDiff < 0.02
+          ? `translate3d(${tx}px, ${ty}px, 0)`
+          : `translate3d(${tx}px, ${ty}px, 0) rotate(${tiltDeg.toFixed(2)}deg) scale(${scale.toFixed(3)})`;
       }
 
       return isPlaying && Date.now() - media.sampledAtMs < 3600;

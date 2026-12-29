@@ -3,6 +3,7 @@ const path = require('path');
 const crypto = require('crypto');
 const https = require('https');
 const { spawn } = require('child_process');
+const { NeteaseBridge } = require('./neteaseBridge');
 
 function shortHash(str) {
   return crypto.createHash('sha1').update(String(str || '')).digest('hex').slice(0, 16);
@@ -12,6 +13,28 @@ function normalizeText(s) {
   return String(s || '')
     .toLowerCase()
     .replace(/[\s\(\)（）\[\]【】《》'"·•\-_.,!?，。！？]/g, '');
+}
+
+// Some metadata responses also carry timed word rows. Keep plain LRC and
+// translations as the fallback when the timed text doesn't match this track.
+function attachWordTimes(lines, raw) {
+  if(typeof raw !== 'string' || !raw) return lines;
+  const result=[];
+  for(const row of raw.split(/\r?\n/)){
+    const stamp=/^\[(\d+),(\d+)\]/.exec(row);
+    if(!stamp)continue;
+    const words=[];
+    for(const part of row.matchAll(/\((\d+),(\d+),-?\d+\)(.*?)(?=\(\d+,\d+,-?\d+\)|$)/g)){
+      if(part[3])words.push({start:+part[1],end:+part[1]+Math.max(1,+part[2]),text:part[3]});
+    }
+    if(!words.length)continue;
+    const text=words.map(w=>w.text).join('');
+    const timeMs=+stamp[1];
+    const line=lines.find(l=>Math.abs(l.timeMs-timeMs)<800&&l.text.trim()===text.trim());
+    if(line)line.words=words;
+    else result.push({timeMs,text,trans:'',words});
+  }
+  return lines.length ? lines : result.sort((a,b)=>a.timeMs-b.timeMs);
 }
 
 function parseLrc(lrcText, transText = '') {
@@ -35,14 +58,27 @@ function parseLrc(lrcText, transText = '') {
       stamps.push(min * 60000 + sec * 1000 + ms);
     }
     if (!stamps.length) continue;
-    const text = trimmed.replace(lineRe, '').trim();
+    const tagged = trimmed.replace(lineRe, '').trim();
+    const timed = [...tagged.matchAll(/<(\d{1,3}):(\d{1,2})(?:\.(\d{1,3}))?>/g)];
+    const text = timed.length ? tagged.replace(/<\d{1,3}:\d{1,2}(?:\.\d{1,3})?>/g, '').trim() : tagged;
     if (!text) continue;
     // Skip pure metadata credits if timestamp is 0 and looks like metadata tag
     if (/^(作词|作曲|编曲|制作人|混音|母带)\s*[:：]/.test(text) && stamps[0] === 0 && rows.length === 0) {
       // Keep credit lines cleanly if user likes seeing them, only skip empty/broken brackets
     }
     for (const timeMs of stamps) {
-      rows.push({ timeMs, text, trans: '' });
+      const row = { timeMs, text, trans: '' };
+      if(timed.length && timed[0].index===0){
+        const stamp = match => (+match[1]*60 + +match[2])*1000 +
+          Number((match[3]||'').padEnd(3,'0')) + timeMs-stamps[0];
+        const words=timed.map((m,i)=>{
+          const start=stamp(m);
+          const end=timed[i+1]?stamp(timed[i+1]):start+400;
+          return {text:tagged.slice(m.index+m[0].length,timed[i+1]?.index),start,end};
+        }).filter(w=>w.text && w.end>w.start);
+        if(words.length && words.map(w=>w.text).join('').trim()===text)row.words=words;
+      }
+      rows.push(row);
     }
   }
 
@@ -226,6 +262,27 @@ class MediaService {
     this.restartTimer = null;
     this.hostUnsub = null;
     this.hostRestartUnsub = null;
+    this.nativeFrame = null;
+    this.bridgeFrame = null;
+    this.playingListCache = { mtimeMs: 0, byTitle: new Map() };
+
+    this.bridge = new NeteaseBridge({
+      onState: (frame) => {
+        this.bridgeFrame = frame;
+        this._reconcileAndHandle();
+      },
+      onStatusChange: () => {
+        if (!this.bridge.isConnected()) {
+          this.bridgeFrame = null;
+        }
+        this.latestState = {
+          ...this.latestState,
+          bridgeConnected: this.bridge.isConnected(),
+          bridgePort: this.bridge.connectedPort || null,
+        };
+        this._reconcileAndHandle();
+      },
+    });
 
     this.currentTrackKey = '';
     this.barSample = null;
@@ -234,6 +291,11 @@ class MediaService {
     this.latestState = {
       hasSession: false,
       isNetEase: false,
+      songId: '',
+      preciseSync: false,
+      buffering: false,
+      bridgeConnected: false,
+      bridgePort: null,
       appId: '',
       title: '',
       artist: '',
@@ -249,7 +311,109 @@ class MediaService {
     };
   }
 
-  start() {
+  getBridgeStatus() {
+    return this.bridge.getStatus();
+  }
+
+  setBridgeEnabled(enabled) {
+    if (enabled && this.running) this.bridge.start();
+    else if (!enabled) this.bridge.stop();
+  }
+
+  async restartNetEaseWithBridge(electronShell, opts) {
+    return this.bridge.restartNetEaseWithBridge(electronShell, opts);
+  }
+
+  _reconcileAndHandle() {
+    const bf = this.bridgeFrame;
+    const nf = this.nativeFrame;
+    let chosen = null;
+
+    if (bf && bf.hasSession && bf.title) {
+      // Bridge connected: NetEase wins whenever playing or whenever a browser tab (e.g. Douyin) is paused!
+      if (bf.status === 'Playing') {
+        chosen = bf;
+      } else if (nf && nf.hasSession && !nf.isNetEase && nf.status === 'Playing') {
+        chosen = nf;
+      } else {
+        chosen = bf;
+      }
+    } else if (nf) {
+      chosen = nf;
+    }
+
+    if (chosen) {
+      this._handleMediaFrame(chosen);
+    } else if (this.latestState.hasSession) {
+      this._handleMediaFrame({ hasSession: false });
+    } else {
+      this.onState?.(this.latestState);
+    }
+  }
+
+  _readNetEaseLocalLyricFile(songId) {
+    if (!songId || !/^\d+$/.test(String(songId))) return null;
+    try {
+      const localApp = process.env.LOCALAPPDATA || '';
+      if (!localApp) return null;
+      const f = path.join(localApp, 'NetEase', 'CloudMusic', 'webdata', 'lyric', String(songId));
+      if (!fs.existsSync(f)) return null;
+      const raw = JSON.parse(fs.readFileSync(f, 'utf8'));
+      const lrcText = raw?.lrc?.lyric || '';
+      const tLrcText = raw?.tlyric?.lyric || '';
+      const lyrics = attachWordTimes(parseLrc(lrcText, tLrcText), raw?.yrc?.lyric || raw?.klyric?.lyric);
+      if (lyrics.length > 0) {
+        return { source: 'netease-local', durationMs: 0, lyrics };
+      }
+    } catch {}
+    return null;
+  }
+
+  _lookupNetEaseLocalPlayingList(title, artist) {
+    try {
+      const localApp = process.env.LOCALAPPDATA || '';
+      if (!localApp) return null;
+      const f = path.join(localApp, 'NetEase', 'CloudMusic', 'webdata', 'file', 'playingList');
+      if (!fs.existsSync(f)) return null;
+      const st = fs.statSync(f);
+      if (st.mtimeMs !== this.playingListCache.mtimeMs) {
+        const parsed = JSON.parse(fs.readFileSync(f, 'utf8'));
+        const map = new Map();
+        for (const item of parsed?.list || []) {
+          const tr = item?.track;
+          if (!tr || !tr.id || !tr.name) continue;
+          const nt = normalizeText(tr.name);
+          if (!nt) continue;
+          const artists = (tr.artists || []).map((a) => a?.name || '').filter(Boolean);
+          const entry = {
+            id: String(tr.id),
+            name: tr.name,
+            normArtists: normalizeText(artists.join('')),
+            artistNames: artists.map(normalizeText),
+            duration: Number(tr.duration) || 0,
+            album: { picUrl: tr.album?.picUrl || '' },
+          };
+          if (!map.has(nt)) map.set(nt, []);
+          map.get(nt).push(entry);
+        }
+        this.playingListCache = { mtimeMs: st.mtimeMs, byTitle: map };
+      }
+      const list = this.playingListCache.byTitle.get(normalizeText(title));
+      if (!list || !list.length) return null;
+      const na = normalizeText(artist);
+      if (na) {
+        const exact = list.find((e) => e.normArtists.includes(na) || na.includes(e.normArtists) || e.artistNames.some((an) => an && na.includes(an)));
+        if (exact) return exact;
+      }
+      return list[0];
+    } catch {
+      return null;
+    }
+  }
+
+  start(bridgeEnabled = true) {
+    if (bridgeEnabled) this.bridge.start();
+    else this.bridge.stop();
     if (this.running) return;
     if (this.nativeHost) {
       this.running = true;
@@ -258,7 +422,8 @@ class MediaService {
           if (!this.running || !line.startsWith('MEDIA\t')) return;
           try {
             const raw = JSON.parse(line.slice(6));
-            this._handleMediaFrame(raw);
+            this.nativeFrame = raw;
+            this._reconcileAndHandle();
           } catch {}
         });
       }
@@ -297,7 +462,10 @@ class MediaService {
           if (line.startsWith('MEDIA\t')) {
             try {
               const raw = JSON.parse(line.slice(6));
-              if (this.child === child) this._handleMediaFrame(raw);
+              if (this.child === child) {
+                this.nativeFrame = raw;
+                this._reconcileAndHandle();
+              }
             } catch {}
           }
         }
@@ -327,6 +495,8 @@ class MediaService {
   }
 
   _handleMediaFrame(raw) {
+    const bridgeConnected = this.bridge.isConnected();
+    const bridgePort = this.bridge.connectedPort || null;
     if (!raw || !raw.hasSession || !raw.title) {
       const changed = this.latestState.hasSession;
       this.lyricReqSeq++;
@@ -335,6 +505,11 @@ class MediaService {
       this.latestState = {
         hasSession: false,
         isNetEase: false,
+        songId: '',
+        preciseSync: false,
+        buffering: false,
+        bridgeConnected,
+        bridgePort,
         appId: '',
         title: '',
         artist: '',
@@ -352,7 +527,17 @@ class MediaService {
       return;
     }
 
-    const trackKey = JSON.stringify([raw.appId, raw.title, raw.artist || '', raw.album || '']);
+    const isCdp = raw.source === 'netease-cdp';
+    let songId = raw.songId ? String(raw.songId).trim() : '';
+    let localTrackHint = null;
+    if (!songId && raw.isNetEase) {
+      localTrackHint = this._lookupNetEaseLocalPlayingList(raw.title, raw.artist || '');
+      if (localTrackHint?.id) songId = String(localTrackHint.id);
+    }
+
+    const trackKey = songId
+      ? `ne:${songId}`
+      : JSON.stringify([raw.appId, raw.title, raw.artist || '', raw.album || '']);
     const isNewTrack = trackKey !== this.currentTrackKey;
     const now = Date.now();
 
@@ -365,20 +550,17 @@ class MediaService {
       coverUrl = this.latestState.coverUrl;
     }
 
-    // Prefer the system timeline. On title-only NetEase builds, advance the
-    // clock between distinct bar samples and freeze it during pauses.
     const previous = this.latestState;
-    const duration = Math.max(0, Number(raw.durationMs) || 0);
+    const duration = Math.max(0, Number(raw.durationMs) || Number(localTrackHint?.duration) || 0);
     const durMs = duration || (isNewTrack ? 0 : previous.durationMs);
     let posMs = Math.max(0, Number(raw.positionMs) || 0);
-    const estimated = raw.source === 'window-title' || (!duration && !posMs);
+    const estimated = !isCdp && (raw.source === 'window-title' || (!duration && !posMs));
     if (isNewTrack || !estimated) this.barSample = null;
     if (estimated) {
       const elapsed = previous.status === 'Playing'
         ? Math.min(3600, Math.max(0, now - previous.sampledAtMs)) : 0;
       posMs = isNewTrack ? 0 : previous.positionMs + elapsed;
       const ratio = raw.progressRatio;
-      // Recheck the final position when the audio meter settles on pause.
       const pausing = raw.status === 'Paused' && previous.status === 'Playing';
       if (raw.isNetEase && Number.isFinite(ratio) && ratio >= 0 && ratio <= 1
           && (pausing || ratio !== this.barSample?.ratio)) {
@@ -386,8 +568,6 @@ class MediaService {
         this.barSample = { ratio, clockMs: posMs };
         if (durMs > 0) {
           const measured = Math.round(ratio * durMs);
-          // Ignore sub-pixel jitter on a moving bar, but always accept
-          // paused seeks and a return to the very beginning.
           if (first || raw.status !== 'Playing' || ratio === 0 || Math.abs(measured - posMs) > 400) {
             posMs = measured;
           }
@@ -396,10 +576,18 @@ class MediaService {
     }
     if (durMs > 0) posMs = Math.min(posMs, durMs);
 
+    const sampledAt = isCdp && Number(raw.sampledAtMs) > 0 ? Number(raw.sampledAtMs) : now;
+    const directCoverHttpUrl = raw.coverUrl || localTrackHint?.album?.picUrl || '';
+
     this.latestState = {
       ...this.latestState,
       hasSession: true,
       isNetEase: Boolean(raw.isNetEase),
+      songId,
+      preciseSync: isCdp,
+      buffering: Boolean(raw.buffering),
+      bridgeConnected,
+      bridgePort,
       appId: raw.appId || '',
       title: raw.title,
       artist: raw.artist || '',
@@ -407,7 +595,7 @@ class MediaService {
       status: raw.status || 'Paused',
       positionMs: posMs,
       durationMs: durMs,
-      sampledAtMs: now,
+      sampledAtMs: sampledAt,
       coverUrl,
       lyrics: isNewTrack ? [] : this.latestState.lyrics,
       lyricsStatus: isNewTrack ? 'loading' : this.latestState.lyricsStatus,
@@ -420,37 +608,47 @@ class MediaService {
       && !this.latestState.coverUrl && now - this.lastCoverAttempt > 15000;
     if (isNewTrack || retryCover) {
       const title = raw.title, artist = raw.artist || '';
-      // Coalesce the two metadata lookups. A lyric cache hit must not
-      // short-circuit artwork, and a cover failure must not delay lyrics.
       let lookup;
-      const getSong = () => lookup ??= this._findNetEaseTrack(title, artist, this.latestState.durationMs);
-      if (isNewTrack) this._resolveLyricsForTrack(trackKey, title, artist, durMs, getSong);
-      if (!this.latestState.coverUrl && (raw.isNetEase || lookup)) {
+      const getSong = () => {
+        if (songId) {
+          return Promise.resolve({
+            id: songId,
+            duration: durMs,
+            album: directCoverHttpUrl ? { picUrl: directCoverHttpUrl } : undefined,
+          });
+        }
+        return (lookup ??= this._findNetEaseTrack(title, artist, this.latestState.durationMs));
+      };
+      if (isNewTrack) this._resolveLyricsForTrack(trackKey, title, artist, durMs, getSong, songId);
+      if (!this.latestState.coverUrl && (raw.isNetEase || directCoverHttpUrl || lookup)) {
         this.lastCoverAttempt = now;
-        this._resolveAlbumArt(trackKey, title, artist, getSong).catch(() => {});
+        this._resolveAlbumArt(trackKey, title, artist, getSong, directCoverHttpUrl).catch(() => {});
       }
     }
   }
 
-  async _resolveAlbumArt(trackKey, title, artist, getSong) {
+  async _resolveAlbumArt(trackKey, title, artist, getSong, directPicUrl = '') {
     const seq = this.lyricReqSeq;
     const current = () => seq === this.lyricReqSeq && trackKey === this.currentTrackKey && !this.latestState.coverUrl;
     const key = shortHash(`${title.toLowerCase()}|${artist.toLowerCase()}`);
     const base = path.join(this.coverDir, 'ne_' + key);
     let file = ['jpg', 'png', 'webp'].map(ext => base + '.' + ext).find(usableCover);
     if (!file) {
-      const song = await getSong();
-      if (!song || !current()) return;
-      let url = song.album?.picUrl || song.al?.picUrl;
+      let url = directPicUrl || '';
       if (!url) {
-        const id = String(song.id);
-        if (!/^\d+$/.test(id)) return;
-        const details = await httpsGetJson(
-          `https://music.163.com/api/song/detail/?id=${id}&ids=[${id}]`,
-          { Referer: 'https://music.163.com/' }
-        );
-        const detail = details?.songs?.find(item => String(item.id) === id);
-        url = detail?.album?.picUrl || detail?.al?.picUrl;
+        const song = await getSong();
+        if (!song || !current()) return;
+        url = song.album?.picUrl || song.al?.picUrl || '';
+        if (!url) {
+          const id = String(song.id);
+          if (!/^\d+$/.test(id)) return;
+          const details = await httpsGetJson(
+            `https://music.163.com/api/song/detail/?id=${id}&ids=[${id}]`,
+            { Referer: 'https://music.163.com/' }
+          );
+          const detail = details?.songs?.find(item => String(item.id) === id);
+          url = detail?.album?.picUrl || detail?.al?.picUrl || '';
+        }
       }
       if (!url || !current()) return;
       file = await httpsDownloadToFile(url, base);
@@ -473,9 +671,11 @@ class MediaService {
     return { durationMs, positionMs: Math.min(durationMs, Math.round(durationMs * ratio) + elapsed) };
   }
 
-  async _resolveLyricsForTrack(trackKey, title, artist, durationMs, getSong) {
+  async _resolveLyricsForTrack(trackKey, title, artist, durationMs, getSong, songId = '') {
     const seq = ++this.lyricReqSeq;
-    const cacheKey = shortHash(`${title.toLowerCase()}|${artist.toLowerCase()}`);
+    const cacheKey = songId && /^\d+$/.test(String(songId))
+      ? `neid_${songId}`
+      : shortHash(`${title.toLowerCase()}|${artist.toLowerCase()}`);
     const cachePath = path.join(this.lyricsDir, `${cacheKey}.json`);
 
     // 1. Fast local disk cache hit
@@ -500,10 +700,28 @@ class MediaService {
       }
     } catch {}
 
-    // 2. Query NetEase Cloud Music public search + lyric API first!
-    let result = await this._fetchFromNetEase(await getSong());
+    // 2. Direct offline hit from NetEase's own local lyric cache (webdata/lyric/<songId>)
+    let result = songId ? this._readNetEaseLocalLyricFile(songId) : null;
 
-    // 3. Fallback to LRCLIB open lyrics API if NetEase didn't yield synced lines
+    // 3. Query NetEase official lyric API (exact songId if known) with retry on network jitter
+    if (!result || !result.lyrics || result.lyrics.length === 0) {
+      const song = await getSong();
+      if (seq !== this.lyricReqSeq || trackKey !== this.currentTrackKey) return;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        if (attempt > 0) {
+          await new Promise((r) => setTimeout(r, attempt * 1300));
+          if (seq !== this.lyricReqSeq || trackKey !== this.currentTrackKey) return;
+        }
+        const netRes = await this._fetchFromNetEase(song);
+        if (netRes && netRes.lyrics && netRes.lyrics.length > 0) {
+          result = netRes;
+          break;
+        }
+        if (netRes && netRes.httpOk) break;
+      }
+    }
+
+    // 4. Fallback to LRCLIB open lyrics API if NetEase didn't yield synced lines
     if (!result || !result.lyrics || result.lyrics.length === 0) {
       const lrcFallback = await this._fetchFromLrcLib(title, artist, durationMs);
       if (lrcFallback && lrcFallback.lyrics && lrcFallback.lyrics.length > 0) {
@@ -590,13 +808,15 @@ class MediaService {
   async _fetchFromNetEase(bestSong) {
     if (!bestSong) return null;
 
-    const lyricUrl = `https://music.163.com/api/song/lyric?id=${bestSong.id}&lv=1&tv=1`;
+    const lyricUrl = `https://music.163.com/api/song/lyric?id=${bestSong.id}&lv=1&tv=1&yv=1`;
     const lyricRes = await httpsGetJson(lyricUrl, { Referer: 'https://music.163.com/' });
+    if (!lyricRes) return null;
     const rawLrc = lyricRes?.lrc?.lyric || '';
     const transLrc = lyricRes?.tlyric?.lyric || '';
-    const lyrics = parseLrc(rawLrc, transLrc);
+    const lyrics = attachWordTimes(parseLrc(rawLrc, transLrc), lyricRes?.yrc?.lyric || lyricRes?.klyric?.lyric);
 
     return {
+      httpOk: true,
       source: 'netease',
       durationMs: Number(bestSong.duration) || 0,
       lyrics,
@@ -629,8 +849,12 @@ class MediaService {
     return null;
   }
 
-  control(action) {
+  async control(action) {
     if (action !== 'toggle' && action !== 'next' && action !== 'prev' && action !== 'refresh') return;
+    if (this.bridge.isConnected() && this.latestState.isNetEase && action !== 'refresh') {
+      const ok = await this.bridge.control(action);
+      if (ok) return;
+    }
     if (this.nativeHost) {
       this.nativeHost.send('MS', action);
       return;
@@ -650,7 +874,8 @@ class MediaService {
     return fs.existsSync(full) ? full : null;
   }
 
-  stop() {
+  stop(keepBridge = false) {
+    if (!keepBridge) this.bridge.stop();
     if (!this.running && !this.child) return;
     this.running = false;
     this._freezeClock();

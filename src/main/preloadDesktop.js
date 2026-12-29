@@ -9,6 +9,7 @@ contextBridge.exposeInMainWorld('glassAPI', {
     } catch {}
     return file?.path || '';
   },
+  collectItem: file => ipcRenderer.send('shelf:desktop',file),
   getInitialData: () => ipcRenderer.invoke('desktop:get-initial-data'),
   refreshDesktop: () => ipcRenderer.invoke('desktop:refresh'),
   openItem: (itemPath) => ipcRenderer.invoke('shell:open-item', itemPath),
@@ -19,6 +20,8 @@ contextBridge.exposeInMainWorld('glassAPI', {
   pinToDock: (item) => ipcRenderer.invoke('dock:pin-item', item),
   pickDockShortcut: () => ipcRenderer.invoke('dock:pick-shortcut'),
   importTaskbarPins: () => ipcRenderer.invoke('dock:import-taskbar-pins'),
+  moveBoxItem: (from,to,itemId) => ipcRenderer.invoke('boxes:move-item',{from,to,itemId}),
+  itemDrag: active => ipcRenderer.send('boxes:dragging',active),
   createCustomBox: (payload) => ipcRenderer.invoke('boxes:create-custom', payload),
   updateCustomBox: (payload) => ipcRenderer.invoke('boxes:update-custom', payload),
   deleteCustomBox: (boxId) => ipcRenderer.invoke('boxes:delete-custom', boxId),
@@ -38,6 +41,9 @@ contextBridge.exposeInMainWorld('glassAPI', {
   emptySystemRecycleBin: () => ipcRenderer.invoke('shell:empty-recycle-bin'),
   getMediaState: () => ipcRenderer.invoke('media:get-state'),
   controlMedia: (action) => ipcRenderer.invoke('media:control', action),
+  getNetEaseBridgeStatus: () => ipcRenderer.invoke('media:get-bridge-status'),
+  enableNetEaseBridge: (opts) => ipcRenderer.invoke('media:enable-netease-bridge', opts),
+  restoreNetEaseShortcuts: () => ipcRenderer.invoke('media:restore-netease-shortcuts'),
   getAutoStart: () => ipcRenderer.invoke('system:get-autostart'),
   setAutoStart: (enabled) => ipcRenderer.invoke('system:set-autostart', enabled),
   introComplete: () => ipcRenderer.send('desktop:intro-complete'),

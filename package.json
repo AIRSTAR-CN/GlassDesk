@@ -1,6 +1,6 @@
 {
   "name": "glassdesk-win11",
-  "version": "0.1.0-beta.2",
+  "version": "0.1.0-beta.3",
   "description": "macOS-inspired frosted-glass desktop organizer, live taskbar Dock with liquid-orb fusion, symmetrical audio visualizer & vacuum Recycle Bin cleaner for Windows 11",
   "main": "src/main/main.js",
   "license": "MIT",
@@ -38,6 +38,10 @@
       "assets/**/*"
     ],
     "extraResources": [
+      {
+        "from": "native/GlassBridge.node",
+        "to": "native/GlassBridge.node"
+      },
       {
         "from": "native/GlassDeskNative.exe",
         "to": "native/GlassDeskNative.exe"

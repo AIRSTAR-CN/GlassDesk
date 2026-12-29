@@ -585,3 +585,19 @@ button:focus-visible { outline: 2px solid #ace5ff; outline-offset: 2px; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before { transition: none !important; animation: none !important; }
 }
+
+/* Keep the DWM client rectangles fixed while hovering or sorting. */
+.preview-grid { border-radius:21px; padding:9px; }
+.preview-grid .picker-header { gap:6px; padding:1px 6px 6px; }
+.preview-grid .picker-header button { font:18px/19px system-ui; cursor:pointer; border:none; color:inherit; border-radius:9px; background:#ffffff30; width:25px; }
+.preview-grid .picker-rows {flex-direction:row;gap:7px;overflow:hidden}
+.preview-grid .picker-win-row {display:grid;grid-template-columns:7px minmax(0,1fr) auto;grid-template-rows:104px 23px;gap:5px;min-width:0;flex:1;padding:5px;border:1px solid transparent;border-radius:13px;cursor:pointer;background:#ffffff16}
+.preview-grid .window-canvas {position:relative;grid-column:1/-1;width:100%;height:104px;background:#0b213a25;border-radius:9px;display:grid;place-items:center;color:inherit;font-size:11px}
+.preview-grid .window-canvas.live {color:transparent}
+.preview-grid .picker-win-row:hover,.preview-grid .picker-win-row.target{border-color:#8fcaff;background:#65b4ff35}
+.preview-grid .picker-win-row.sorting{border-color:#fff9}
+.preview-grid .picker-win-tag{display:none}
+.preview-grid .picker-win-close{opacity:.78;margin:0;width:22px;height:22px;font-size:15px}
+.preview-grid .picker-footer{padding-top:4px;margin-top:5px}
+.preview-grid .picker-new-btn{padding:4px}
+

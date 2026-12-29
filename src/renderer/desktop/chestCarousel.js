@@ -1,245 +1,354 @@
 /**
- * ChestCarousel — Dock "文件管理集" chest-open ("吐出来") 3-card horizontal shelf browser.
- * - Ejects category boxes out of the Dock chest icon with parabolic spring physics
- * - Strictly displays 3 category boxes at a time in a sleek frosted horizontal viewport
- * - Supports mouse wheel, trackpad swipe, horizontal mouse drag, edge chevrons, dots, and ←/→ keys
- * - Click anywhere outside (desktop empty space or another app) or press Esc to suck back into the chest
+ * ChestCarousel — Dock "文件管理集" 3×3 Cube Grid (8 Perimeter Boxes + 1 Center Radial Turntable).
+ *
+ * Wave Entrance Choreography (pure GPU transform + opacity, zero rAF loops, zero per-card backdrop-filter):
+ *   1. Wave 1 (Bottom 3): Rise straight UP from the Dock bar sequentially (left -> center -> right).
+ *   2. Wave 2 (Mid-Left & Mid-Right): Slide horizontally out from the left & right screen edges.
+ *   3. Wave 3 (Top 3): Slide straight DOWN from the top screen edge sequentially (left -> center -> right).
+ *   4. Wave 4 (Center [1,1]): Frosted Radial Turntable Command Wheel spins & blooms in the center cell.
+ *
+ * Exact Reverse-Path Return (click empty space / center hub / Esc):
+ *   Center wheel retracts -> Top 3 return UP -> Mid-Left/Right return to Left/Right edges ->
+ *   Bottom 3 sink straight DOWN into the Dock bar (right -> center -> left) -> DOM freed (0 idle load).
  */
 const ChestCarousel = (() => {
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  const PAGE_CAPACITY = 8; // 8 outer cells of the 3x3 cube around the center turntable
+
+  const WHEEL_ICONS = {
+    search: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="9" cy="9" r="5.2"/><path d="M13.2 13.2 16.8 16.8"/></svg>',
+    plus: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M10 4.2v11.6M4.2 10h11.6"/></svg>',
+    trash: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4.2 6h11.6M7.6 6V4.5a1 1 0 0 1 1-1h2.8a1 1 0 0 1 1 1V6M6 6l.7 9.4a1.5 1.5 0 0 0 1.5 1.4h3.6a1.5 1.5 0 0 0 1.5-1.4L14 6"/></svg>',
+    settings: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="2.7"/><path d="M10 3.2v1.6M10 15.2v1.6M3.2 10h1.6M15.2 10h1.6M5.2 5.2l1.1 1.1M13.7 13.7l1.1 1.1M14.8 5.2l-1.1 1.1M6.3 13.7l-1.1 1.1"/></svg>',
+    refresh: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M15.8 9.6a5.8 5.8 0 1 1-1.4-3.8"/><path d="M15.8 3.8v3.1h-3.1"/></svg>',
+    layout: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="3.5" width="5.2" height="5.2" rx="1.3"/><rect x="11.3" y="3.5" width="5.2" height="5.2" rx="1.3"/><rect x="3.5" y="11.3" width="5.2" height="5.2" rx="1.3"/><rect x="11.3" y="11.3" width="5.2" height="5.2" rx="1.3"/></svg>',
+    page: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7.5 5 12.5 10l-5 5"/></svg>',
+  };
 
   function create(opts) {
     const {
       stageEl,
-      burstEl,
-      trayWrapEl,
-      viewportEl,
-      trackEl,
-      prevBtn,
-      nextBtn,
-      pagerEl,
-      dotsEl,
-      hintEl,
+      ringEl,
+      wheelEl,
+      wheelPointerEl,
+      wheelNodesEl,
+      wheelHubEl,
+      hubTitleEl,
+      hubSubEl,
       categorySvgs,
       fallbackIcon,
       escapeHtml,
       motion,
       getScan,
       getConfig,
+      bindItemDrag,
+      bindCategoryDrop,
       onOpenItem,
       onItemContextMenu,
       onBoxMenu,
       onExpandBox,
       onNewBox,
+      onSpotlight,
+      onRefresh,
+      onRecycleCleaner,
+      onOpenSettings,
+      onSwitchDefaultMode,
       onStateChange,
       onHideContextMenu,
       isMenuOpen,
     } = opts;
 
-    const VISIBLE_SLOTS = 3;
-    const CARD_GAP = 20;
-
     let openFlag = false;
     let closingFlag = false;
-    let origin = { x: Math.round(innerWidth * 0.62), y: innerHeight - 46, size: 52 };
-    let cardW = 320;
-    let cardH = 380;
-    let step = cardW + CARD_GAP;
-    let maxOffset = 0;
-    let currentOffset = 0;
-    let targetOffset = 0;
-    let animRaf = 0;
-    let lastRafTime = 0;
-    let snapTimer = null;
-    let boxCount = 0;
-    let activeCardAnims = [];
-    let lastUiStateKey = '';
+    let currentPage = 0;
+    let activeAnims = [];
+    let renderedSlots = []; // [{ el, zone, wave, orderInWave, x, y, w, h }]
+    let wheelCenter = { x: Math.round(innerWidth / 2), y: Math.round(innerHeight * 0.46) };
+    let lastLayoutW = 0;
+    let lastLayoutH = 0;
+    let defaultHubTitle = '文件集';
+    let defaultHubSub = '点空白收起';
 
-    // Drag-to-slide state
-    let dragState = null;
-
-    function cancelCardAnims() {
-      for (const a of activeCardAnims) {
+    function cancelAllAnims() {
+      for (const a of activeAnims) {
         try { a.cancel(); } catch {}
       }
-      activeCardAnims = [];
+      activeAnims = [];
     }
 
-    function computeGeometry() {
-      const cfg = getConfig() || {};
-      const boxes = getScan()?.boxes || [];
-      boxCount = boxes.length;
-      const shownSlots = Math.min(VISIBLE_SLOTS, Math.max(1, boxCount));
-      const sideAllowance = boxCount > VISIBLE_SLOTS ? 176 : 96;
-      const maxPerCard = Math.floor((innerWidth - sideAllowance - CARD_GAP * (shownSlots - 1)) / shownSlots);
-      cardW = clamp(maxPerCard, 250, 356);
-      const dockReserve = cfg.dock?.visible ? Math.max((cfg.dock.iconSize || 52) + 86, 136) : 56;
-      const availH = Math.max(300, innerHeight - dockReserve - 88);
-      cardH = clamp(Math.round(Math.min(innerHeight * 0.50, availH)), 300, 446);
-      step = cardW + CARD_GAP;
-      const vpW = shownSlots * cardW + Math.max(0, shownSlots - 1) * CARD_GAP + 36;
-
-      viewportEl.style.width = vpW + 'px';
-      viewportEl.style.height = (cardH + 36) + 'px';
-      stageEl.style.setProperty('--chest-card-w', cardW + 'px');
-      stageEl.style.setProperty('--chest-card-h', cardH + 'px');
-      stageEl.style.setProperty('--chest-gap', CARD_GAP + 'px');
-      stageEl.style.setProperty('--chest-bottom', dockReserve + 'px');
-
-      maxOffset = Math.max(0, (boxCount - VISIBLE_SLOTS) * step);
-      currentOffset = clamp(currentOffset, 0, maxOffset);
-      targetOffset = clamp(targetOffset, 0, maxOffset);
+    function setHubText(title, sub) {
+      if (hubTitleEl) hubTitleEl.textContent = title;
+      if (hubSubEl) hubSubEl.textContent = sub;
     }
 
-    function applyTrackTransform(forceUi = false) {
-      trackEl.style.transform = `translate3d(${(-currentOffset).toFixed(2)}px, 0, 0)`;
+    /**
+     * Tight 3×3 Cube Grid:
+     *   Row 0 (Top wave,    L->C->R): cols 0, 1, 2
+     *   Row 1 (Side wave,   L & R  ): col 0 (left), col 1 (CENTER TURNTABLE), col 2 (right)
+     *   Row 2 (Bottom wave, L->C->R): cols 0, 1, 2
+     * All 8 cards share uniform cube cell size (cellW × cellH) with tight uniform seam `gap`.
+     */
+    function computeCubeLayout(pageBoxes, cfg) {
+      const W = Math.max(800, window.innerWidth);
+      const H = Math.max(560, window.innerHeight);
+      lastLayoutW = window.innerWidth;
+      lastLayoutH = window.innerHeight;
+      const count = pageBoxes.length;
 
-      // Only mutate DOM buttons/dots/text when discrete UI state actually changes (zero per-frame layout!)
-      const hasOverflow = maxOffset > 2;
-      const prevDis = currentOffset <= 2;
-      const nextDis = currentOffset >= maxOffset - 2;
-      const maxIdx = Math.max(0, boxCount - VISIBLE_SLOTS);
-      const activeIdx = maxOffset > 0 ? clamp(Math.round(targetOffset / step), 0, maxIdx) : 0;
-      const uiKey = `${hasOverflow ? 1 : 0}|${prevDis ? 1 : 0}|${nextDis ? 1 : 0}|${activeIdx}|${boxCount}`;
-      if (!forceUi && uiKey === lastUiStateKey) return;
-      lastUiStateKey = uiKey;
+      const dockReserve = cfg.dock?.visible !== false
+        ? Math.max((cfg.dock?.iconSize || 52) + 64, 114)
+        : 24;
+      const topPad = Math.round(clamp(H * 0.022, 16, 28));
+      const sideMargin = Math.round(clamp(W * 0.028, 20, 48));
+      const gap = Math.round(clamp(Math.min(W, H) * 0.014, 12, 16));
 
-      prevBtn.classList.toggle('hidden', !hasOverflow);
-      nextBtn.classList.toggle('hidden', !hasOverflow);
-      prevBtn.disabled = prevDis;
-      nextBtn.disabled = nextDis;
-      updatePagerUI(activeIdx, maxIdx);
-    }
+      const usableH = Math.max(460, H - dockReserve - topPad);
+      const usableW = Math.max(660, W - sideMargin * 2);
 
-    function tickScroll(now) {
-      animRaf = 0;
-      const dt = lastRafTime ? clamp(now - lastRafTime, 4, 48) : 16.67;
-      lastRafTime = now;
-      const diff = targetOffset - currentOffset;
-      if (Math.abs(diff) < 0.35) {
-        currentOffset = targetOffset;
-        lastRafTime = 0;
-        applyTrackTransform();
-        return;
-      }
-      // Frame-rate independent Apple-style critically-damped glide (buttery at 60/120/144/165Hz)
-      const alpha = 1 - Math.exp(-dt / 76);
-      currentOffset += diff * alpha;
-      applyTrackTransform();
-      animRaf = requestAnimationFrame(tickScroll);
-    }
+      // Uniform near-square cube cells tightly assembled into a 3×3 square-ish block
+      const maxCellH = Math.floor((usableH - gap * 2) / 3);
+      const maxCellW = Math.floor((usableW - gap * 2) / 3);
+      const cellH = clamp(maxCellH, 168, 286);
+      const cellW = clamp(Math.min(maxCellW, Math.round(cellH * 1.12)), 210, 326);
 
-    function kickScroll() {
-      if (!animRaf) {
-        lastRafTime = 0;
-        animRaf = requestAnimationFrame(tickScroll);
-      }
-    }
+      const gridW = cellW * 3 + gap * 2;
+      const gridH = cellH * 3 + gap * 2;
+      const gridX = Math.round((W - gridW) / 2);
+      const gridY = Math.round(topPad + Math.max(0, (usableH - gridH) / 2));
 
-    function slideBy(deltaPx, scheduleSnap = true) {
-      if (maxOffset <= 0) return;
-      targetOffset = clamp(targetOffset + deltaPx, 0, maxOffset);
-      kickScroll();
-      if (scheduleSnap) {
-        clearTimeout(snapTimer);
-        snapTimer = setTimeout(() => snapToNearest(), 180);
-      }
-    }
-
-    function snapToNearest(overrideIndex = null) {
-      clearTimeout(snapTimer);
-      if (maxOffset <= 0) {
-        targetOffset = 0;
-        kickScroll();
-        return;
-      }
-      const maxIdx = Math.max(0, boxCount - VISIBLE_SLOTS);
-      const idx = overrideIndex !== null
-        ? clamp(overrideIndex, 0, maxIdx)
-        : clamp(Math.round(targetOffset / step), 0, maxIdx);
-      targetOffset = idx * step;
-      kickScroll();
-    }
-
-    function stepByCards(dir) {
-      if (maxOffset <= 0) return;
-      clearTimeout(snapTimer);
-      const maxIdx = Math.max(0, boxCount - VISIBLE_SLOTS);
-      const baseIdx = Math.round(targetOffset / step);
-      snapToNearest(clamp(baseIdx + dir, 0, maxIdx));
-    }
-
-    function updatePagerUI(activeIdx, maxIdx) {
-      const startNum = boxCount > 0 ? activeIdx + 1 : 0;
-      const endNum = Math.min(boxCount, activeIdx + VISIBLE_SLOTS);
-
-      if (boxCount <= VISIBLE_SLOTS) {
-        dotsEl.innerHTML = '';
-        hintEl.textContent = boxCount > 0
-          ? `共 ${boxCount} 个分类 · 点击空白处收起`
-          : '暂无分类 · 点击空白处收起';
-        return;
-      }
-
-      const dotCount = maxIdx + 1;
-      if (dotsEl.childElementCount !== dotCount) {
-        dotsEl.replaceChildren();
-        for (let i = 0; i < dotCount; i++) {
-          const dot = document.createElement('button');
-          dot.type = 'button';
-          dot.className = 'chest-dot';
-          dot.setAttribute('aria-label', `切换到第 ${i + 1}-${Math.min(boxCount, i + VISIBLE_SLOTS)} 组`);
-          dot.addEventListener('click', (e) => {
-            e.stopPropagation();
-            snapToNearest(i);
-          });
-          dotsEl.append(dot);
-        }
-      }
-      Array.from(dotsEl.children).forEach((d, i) => {
-        d.classList.toggle('active', i === activeIdx);
+      const cellRect = (col, row) => ({
+        x: gridX + col * (cellW + gap),
+        y: gridY + row * (cellH + gap),
+        w: cellW,
+        h: cellH,
       });
-      hintEl.textContent = `显示 ${startNum}–${endNum} / ${boxCount} · 滑轮或拖动左右切换 · 点空白处收起`;
+
+      // Center cell (col=1, row=1) holds the Radial Turntable Command Wheel
+      const centerCell = cellRect(1, 1);
+      wheelCenter = {
+        x: Math.round(centerCell.x + centerCell.w / 2),
+        y: Math.round(centerCell.y + centerCell.h / 2),
+      };
+      const wheelDia = clamp(Math.round(Math.min(cellW, cellH) * 0.90), 196, 256);
+
+      // Order outer cells by wave:
+      //   Wave 1 (Bottom row, L->C->R): (0,2), (1,2), (2,2)
+      //   Wave 2 (Side edges, L then R): (0,1), (2,1)
+      //   Wave 3 (Top row, L->C->R): (0,0), (1,0), (2,0)
+      const nBottom = Math.min(3, count);
+      const afterBottom = Math.max(0, count - nBottom);
+      const nSide = Math.min(2, afterBottom);
+      const nTop = Math.min(3, Math.max(0, afterBottom - nSide));
+
+      const bottomCols = nBottom === 1 ? [1] : nBottom === 2 ? [0, 2] : [0, 1, 2];
+      const sideCols = nSide === 1 ? [0] : nSide === 2 ? [0, 2] : [];
+      const topCols = nTop === 1 ? [1] : nTop === 2 ? [0, 2] : [0, 1, 2];
+
+      const slots = [];
+      let cursor = 0;
+
+      // Wave 1: Bottom 3 rising straight up from Dock bar
+      bottomCols.forEach((col, i) => {
+        if (cursor >= count) return;
+        const r = cellRect(col, 2);
+        slots.push({
+          box: pageBoxes[cursor++],
+          zone: 'bottom',
+          wave: 1,
+          orderInWave: i,
+          ...r,
+        });
+      });
+
+      // Wave 2: Left & Right edges of middle row
+      sideCols.forEach((col, i) => {
+        if (cursor >= count) return;
+        const r = cellRect(col, 1);
+        slots.push({
+          box: pageBoxes[cursor++],
+          zone: col === 0 ? 'left' : 'right',
+          wave: 2,
+          orderInWave: i,
+          ...r,
+        });
+      });
+
+      // Wave 3: Top 3 dropping straight down from top edge
+      topCols.forEach((col, i) => {
+        if (cursor >= count) return;
+        const r = cellRect(col, 0);
+        slots.push({
+          box: pageBoxes[cursor++],
+          zone: 'top',
+          wave: 3,
+          orderInWave: i,
+          ...r,
+        });
+      });
+
+      return { slots, wheelDia };
+    }
+
+    function buildRadialWheel(totalBoxes, totalItems, pageCount, wheelDia) {
+      wheelEl.style.width = wheelDia + 'px';
+      wheelEl.style.height = wheelDia + 'px';
+      wheelEl.style.left = wheelCenter.x + 'px';
+      wheelEl.style.top = wheelCenter.y + 'px';
+
+      defaultHubTitle = `${totalBoxes} 分类`;
+      defaultHubSub = pageCount > 1
+        ? `第 ${currentPage + 1}/${pageCount} 页 · 点此收起`
+        : `${totalItems} 项 · 点此收起`;
+      setHubText(defaultHubTitle, defaultHubSub);
+
+      const sixthAction = pageCount > 1
+        ? {
+            id: 'next-page',
+            label: `换页 ${currentPage + 1}/${pageCount}`,
+            sub: '切换其余分类框',
+            icon: WHEEL_ICONS.page,
+            accent: '#38BDF8',
+            onClick: () => switchPage((currentPage + 1) % pageCount),
+          }
+        : {
+            id: 'mode-default',
+            label: '常驻桌面',
+            sub: '切回默认分类模式',
+            icon: WHEEL_ICONS.layout,
+            accent: '#38BDF8',
+            onClick: () => {
+              close({ instant: true });
+              onSwitchDefaultMode?.();
+            },
+          };
+
+      const actions = [
+        {
+          id: 'spotlight',
+          label: '全局搜索',
+          sub: 'Ctrl+K 查找文件',
+          icon: WHEEL_ICONS.search,
+          accent: '#60A5FA',
+          onClick: () => { close({ instant: true }); onSpotlight?.(); },
+        },
+        {
+          id: 'new-box',
+          label: '新建分类',
+          sub: '创建自定义分类框',
+          icon: WHEEL_ICONS.plus,
+          accent: '#34D399',
+          onClick: () => { close({ instant: true }); onNewBox?.(); },
+        },
+        {
+          id: 'recycle',
+          label: '磁盘清理',
+          sub: '磨砂回收站吸尘清理',
+          icon: WHEEL_ICONS.trash,
+          accent: '#FB7185',
+          onClick: () => { close({ instant: true }); onRecycleCleaner?.(); },
+        },
+        {
+          id: 'settings',
+          label: '桌面设置',
+          sub: '外观 · Dock · 歌词',
+          icon: WHEEL_ICONS.settings,
+          accent: '#A78BFA',
+          onClick: () => { close({ instant: true }); onOpenSettings?.(); },
+        },
+        {
+          id: 'refresh',
+          label: '刷新桌面',
+          sub: '重新扫描桌面文件',
+          icon: WHEEL_ICONS.refresh,
+          accent: '#FBBF24',
+          onClick: () => { onRefresh?.(); },
+        },
+        sixthAction,
+      ];
+
+      const radius = Math.round(wheelDia * 0.336);
+      wheelNodesEl.replaceChildren();
+      wheelEl.classList.remove('has-hover');
+
+      actions.forEach((act, idx) => {
+        const angleDeg = -90 + idx * 60; // 12, 2, 4, 6, 8, 10 o'clock
+        const rad = (angleDeg * Math.PI) / 180;
+        const nx = Math.round(Math.cos(rad) * radius);
+        const ny = Math.round(Math.sin(rad) * radius);
+
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'chest-wheel-node';
+        btn.style.setProperty('--nx', nx + 'px');
+        btn.style.setProperty('--ny', ny + 'px');
+        btn.style.setProperty('--node-accent', act.accent);
+        btn.setAttribute('aria-label', act.label);
+        btn.innerHTML = `<span class="cw-node-ico">${act.icon}</span><span class="cw-node-lbl">${escapeHtml(act.label)}</span>`;
+
+        btn.addEventListener('pointerenter', () => {
+          wheelEl.classList.add('has-hover');
+          if (wheelPointerEl) {
+            wheelPointerEl.style.transform = `translate(-50%, -50%) rotate(${angleDeg + 90}deg)`;
+          }
+          setHubText(act.label, act.sub);
+        });
+        btn.addEventListener('pointerleave', () => {
+          wheelEl.classList.remove('has-hover');
+          setHubText(defaultHubTitle, defaultHubSub);
+        });
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          onHideContextMenu?.();
+          act.onClick();
+        });
+        wheelNodesEl.append(btn);
+      });
     }
 
     const expandGlyph = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4h4v4M8 16H4v-4m8-4 4-4M4 16l4-4"/></svg>';
     const plusGlyph = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M10 4.5v11M4.5 10h11"/></svg>';
     const dotsGlyph = '<svg viewBox="0 0 20 20" fill="currentColor"><circle cx="4" cy="10" r="1.45"/><circle cx="10" cy="10" r="1.45"/><circle cx="16" cy="10" r="1.45"/></svg>';
 
-    function renderCards() {
+    function renderRing() {
       const scan = getScan();
       const cfg = getConfig();
       if (!scan || !cfg) return;
-      computeGeometry();
+
+      const allBoxes = scan.boxes || [];
+      const pageCount = Math.max(1, Math.ceil(allBoxes.length / PAGE_CAPACITY));
+      currentPage = clamp(currentPage, 0, pageCount - 1);
+      const pageBoxes = allBoxes.slice(currentPage * PAGE_CAPACITY, (currentPage + 1) * PAGE_CAPACITY);
 
       const prevScrolls = new Map(
-        Array.from(trackEl.children, (el) => [el.dataset.boxId, el.querySelector('.shelf-grid')?.scrollTop || 0])
+        Array.from(ringEl.children, (el) => [el.dataset.boxId, el.querySelector('.shelf-grid')?.scrollTop || 0])
       );
 
-      trackEl.replaceChildren();
-      const boxes = scan.boxes || [];
-      if (!boxes.length) {
-        const empty = document.createElement('div');
-        empty.className = 'chest-empty-card interactive-surface';
-        empty.innerHTML = '<span>桌面暂无可显示的分类项目</span>';
-        trackEl.append(empty);
-        applyTrackTransform();
-        return;
-      }
+      ringEl.replaceChildren();
+      renderedSlots = [];
 
-      const cols = cardW >= 324 ? 4 : 3;
-      const cell = Math.round(clamp((cardW - 22) / cols * 1.02, 64, 82));
+      const { slots, wheelDia } = computeCubeLayout(pageBoxes, cfg);
+      buildRadialWheel(allBoxes.length, scan.totalItems || 0, pageCount, wheelDia);
 
-      boxes.forEach((box) => {
+      for (const slot of slots) {
+        const { box, zone, wave, orderInWave, x, y, w, h } = slot;
+        const cols = w >= 296 ? 4 : 3;
+        const cell = Math.round(clamp((w - 18) / cols * 0.96, 56, 74));
+
         const card = document.createElement('article');
-        card.className = 'glass-box chest-card interactive-surface';
+        card.className = `glass-box chest-card chest-zone-${zone} interactive-surface`;
         card.dataset.boxId = box.id;
+        card.dataset.zone = zone;
+        card.style.left = x + 'px';
+        card.style.top = y + 'px';
+        card.style.width = w + 'px';
+        card.style.height = h + 'px';
         card.style.setProperty('--cols', cols);
         card.style.setProperty('--cell', cell + 'px');
-        card.style.setProperty('--head', '48px');
+        card.style.setProperty('--head', '44px');
         card.style.setProperty('--tint', box.accent || '#4F8BFF');
 
-        // Omit per-card 100vw blurred .sample layer inside carousel so sliding stays pure 120FPS GPU transform!
+        bindCategoryDrop?.(card, box);
+
         card.innerHTML =
           '<div class="box-header chest-card-header">' +
             '<i class="symbol">' + (categorySvgs[box.icon] || categorySvgs.star) + '</i>' +
@@ -260,11 +369,12 @@ const ChestCarousel = (() => {
             const tile = document.createElement('button');
             tile.type = 'button';
             tile.className = 'shelf-item';
+            bindItemDrag?.(tile, item, box);
+            // Zero hover tooltips (clean presentation per user preference)
             tile.innerHTML = '<img draggable="false" alt="" src="' + (item.iconUrl || fallbackIcon) + '"><span>' + escapeHtml(item.name) + '</span>';
             tile.addEventListener('click', (e) => {
               e.stopPropagation();
               onHideContextMenu?.();
-              if (dragState?.moved) return;
               if ((getConfig()?.singleClickOpen && e.detail === 1) || e.detail === 0) {
                 onOpenItem(item);
                 close();
@@ -272,7 +382,6 @@ const ChestCarousel = (() => {
             });
             tile.addEventListener('dblclick', (e) => {
               e.stopPropagation();
-              if (dragState?.moved) return;
               if (!getConfig()?.singleClickOpen) {
                 onOpenItem(item);
                 close();
@@ -306,146 +415,150 @@ const ChestCarousel = (() => {
         card.querySelector('.more').addEventListener('click', openMenu);
         card.addEventListener('contextmenu', openMenu);
 
-        card.addEventListener('pointermove', (e) => {
-          if (animRaf || dragState?.moved) return;
-          const r = card.getBoundingClientRect();
-          card.style.setProperty('--mx', (e.clientX - r.left) + 'px');
-          card.style.setProperty('--my', (e.clientY - r.top) + 'px');
-        });
-
-        trackEl.append(card);
+        ringEl.append(card);
         grid.scrollTop = prevScrolls.get(box.id) || 0;
-      });
-
-      applyTrackTransform(true);
+        renderedSlots.push({ el: card, zone, wave, orderInWave, x, y, w, h });
+      }
     }
 
-    function playBurstHalo(isClose = false) {
-      if (!motion() || !burstEl) return;
-      burstEl.style.left = origin.x + 'px';
-      burstEl.style.top = origin.y + 'px';
-      burstEl.getAnimations().forEach((a) => a.cancel());
-      burstEl.animate(
-        isClose
-          ? [
-              { opacity: 0.65, transform: 'translate(-50%, -50%) scale(1.25)' },
-              { opacity: 0, transform: 'translate(-50%, -50%) scale(0.35)' },
-            ]
-          : [
-              { opacity: 0, transform: 'translate(-50%, -50%) scale(0.35)' },
-              { opacity: 0.92, transform: 'translate(-50%, -50%) scale(1.18)', offset: 0.36 },
-              { opacity: 0, transform: 'translate(-50%, -50%) scale(2.05)' },
-            ],
-        { duration: isClose ? 240 : 420, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'both' }
-      );
+    function getOffscreenStartTransform(slot) {
+      const W = window.innerWidth;
+      const H = window.innerHeight;
+      if (slot.zone === 'bottom') {
+        // Rise straight UP out of the Dock bar directly beneath each card (NOT from the chest icon!)
+        const dy = Math.round(H - slot.y + 32);
+        return {
+          start: `translate3d(0, ${dy}px, 0) scale(0.92)`,
+          mid: 'translate3d(0, -10px, 0) scale(1.01)',
+          retMid: 'translate3d(0, -6px, 0) scale(0.985)',
+        };
+      }
+      if (slot.zone === 'left') {
+        // Pop straight IN from the left screen edge
+        const dx = -(slot.x + slot.w + 48);
+        return {
+          start: `translate3d(${dx.toFixed(1)}px, 0, 0) scale(0.94)`,
+          mid: 'translate3d(10px, 0, 0) scale(1.01)',
+          retMid: 'translate3d(6px, 0, 0) scale(0.985)',
+        };
+      }
+      if (slot.zone === 'right') {
+        // Pop straight IN from the right screen edge
+        const dx = W - slot.x + 48;
+        return {
+          start: `translate3d(${dx.toFixed(1)}px, 0, 0) scale(0.94)`,
+          mid: 'translate3d(-10px, 0, 0) scale(1.01)',
+          retMid: 'translate3d(-6px, 0, 0) scale(0.985)',
+        };
+      }
+      // zone === 'top': drop straight DOWN from the top screen edge
+      const dy = -(slot.y + slot.h + 48);
+      return {
+        start: `translate3d(0, ${dy.toFixed(1)}px, 0) scale(0.94)`,
+        mid: 'translate3d(0, 10px, 0) scale(1.01)',
+        retMid: 'translate3d(0, 6px, 0) scale(0.985)',
+      };
     }
 
-    function open(nextOrigin) {
-      if (closingFlag) return;
-      if (nextOrigin && Number.isFinite(nextOrigin.x) && Number.isFinite(nextOrigin.y)) {
-        origin = nextOrigin;
-      }
-      onHideContextMenu?.();
-      cancelCardAnims();
-      openFlag = true;
-      currentOffset = 0;
-      targetOffset = 0;
-      renderCards();
+    function animateEntrance() {
+      cancelAllAnims();
 
-      stageEl.classList.remove('hidden');
-      stageEl.classList.remove('is-closing');
-      onStateChange?.(true);
+      const bottomSlots = renderedSlots.filter((s) => s.wave === 1);
+      const sideSlots = renderedSlots.filter((s) => s.wave === 2);
+      const topSlots = renderedSlots.filter((s) => s.wave === 3);
 
-      if (!motion()) {
-        stageEl.classList.add('visible');
-        return;
-      }
+      // Wave 1 (Bottom 3 from Dock, L->C->R): 0ms, 70ms, 140ms
+      // Wave 2 (Left & Right screen edges): starts right after bottom wave
+      // Wave 3 (Top 3 from Top edge, L->C->R): starts right after side wave
+      // Wave 4 (Center Radial Turntable): spins & blooms into center cell (1,1)
+      const wave2Base = bottomSlots.length > 0 ? 155 + (bottomSlots.length - 1) * 50 : 0;
+      const wave3Base = sideSlots.length > 0 ? wave2Base + 125 : wave2Base;
+      const wheelDelay = topSlots.length > 0
+        ? wave3Base + 95
+        : (sideSlots.length > 0 ? wave2Base + 85 : 130);
 
-      playBurstHalo(false);
+      for (const slot of renderedSlots) {
+        const { start, mid } = getOffscreenStartTransform(slot);
+        let delay = 0;
+        let duration = 400;
+        if (slot.wave === 1) {
+          delay = slot.orderInWave * 70;
+          duration = 410;
+        } else if (slot.wave === 2) {
+          delay = wave2Base + slot.orderInWave * 55;
+          duration = 410;
+        } else {
+          delay = wave3Base + slot.orderInWave * 60;
+          duration = 400;
+        }
 
-      const cards = Array.from(trackEl.children);
-      const visibleCards = cards.slice(0, VISIBLE_SLOTS);
-      const staggerOrder = visibleCards.length === 3 ? [1, 0, 2] : visibleCards.map((_, i) => i);
-
-      // Measure final resting positions before launching from the Dock chest icon
-      const rects = visibleCards.map((c) => c.getBoundingClientRect());
-
-      visibleCards.forEach((card, idx) => {
-        const r = rects[idx];
-        const cx = r.left + r.width / 2;
-        const cy = r.top + r.height / 2;
-        const dx = origin.x - cx;
-        const dy = origin.y - cy;
-        const tilt = visibleCards.length === 3 ? (idx === 0 ? -11 : idx === 2 ? 11 : 0) : (idx - 0.5) * 8;
-        const orderPos = staggerOrder.indexOf(idx);
-        const delay = Math.max(0, orderPos) * 46;
-
-        const anim = card.animate(
+        const anim = slot.el.animate(
           [
-            {
-              opacity: 0,
-              transform: `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0) scale(0.14) rotate(${tilt}deg)`,
-              filter: 'blur(3px)',
-            },
-            {
-              opacity: 0.96,
-              transform: `translate3d(${(dx * 0.22).toFixed(1)}px, -42px, 0) scale(1.04) rotate(${(tilt * -0.18).toFixed(1)}deg)`,
-              filter: 'blur(0px)',
-              offset: 0.46,
-            },
-            {
-              opacity: 1,
-              transform: 'translate3d(0, 7px, 0) scale(0.992) rotate(0deg)',
-              filter: 'blur(0px)',
-              offset: 0.78,
-            },
-            {
-              opacity: 1,
-              transform: 'translate3d(0, 0, 0) scale(1) rotate(0deg)',
-              filter: 'blur(0px)',
-            },
+            { opacity: 0, transform: start },
+            { opacity: 1, transform: mid, offset: 0.72 },
+            { opacity: 1, transform: 'translate3d(0, 0, 0) scale(1)' },
           ],
           {
-            duration: 510,
+            duration,
             delay,
             easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
             fill: 'backwards',
           }
         );
-        activeCardAnims.push(anim);
-      });
+        activeAnims.push(anim);
+      }
 
-      const chromeEls = [pagerEl, prevBtn, nextBtn].filter((el) => el && !el.classList.contains('hidden'));
-      chromeEls.forEach((el) => {
-        activeCardAnims.push(
-          el.animate(
-            [
-              { opacity: 0, transform: 'translateY(14px) scale(0.94)' },
-              { opacity: 1, transform: 'translateY(0) scale(1)' },
-            ],
-            { duration: 300, delay: 140, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'backwards' }
-          )
-        );
-      });
+      // Wave 4: Center Radial Turntable spin-bloom
+      const wheelAnim = wheelEl.animate(
+        [
+          { opacity: 0, transform: 'translate(-50%, -50%) scale(0.32) rotate(-42deg)' },
+          { opacity: 1, transform: 'translate(-50%, -50%) scale(1.04) rotate(4deg)', offset: 0.72 },
+          { opacity: 1, transform: 'translate(-50%, -50%) scale(1) rotate(0deg)' },
+        ],
+        {
+          duration: 400,
+          delay: wheelDelay,
+          easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+          fill: 'backwards',
+        }
+      );
+      activeAnims.push(wheelAnim);
+    }
 
+    function switchPage(nextPage) {
+      if (!openFlag || closingFlag) return;
+      currentPage = nextPage;
+      renderRing();
+      if (motion()) animateEntrance();
+    }
+
+    function open() {
+      if (closingFlag) return;
+      onHideContextMenu?.();
+      cancelAllAnims();
+      openFlag = true;
+      currentPage = 0;
+      renderRing();
+
+      stageEl.classList.remove('hidden', 'is-closing');
       stageEl.classList.add('visible');
+      onStateChange?.(true);
+
+      if (motion()) animateEntrance();
     }
 
     function close({ instant = false } = {}) {
       if (!openFlag) return;
       onHideContextMenu?.();
-      clearTimeout(snapTimer);
-      if (animRaf) {
-        cancelAnimationFrame(animRaf);
-        animRaf = 0;
-      }
 
       if (instant || !motion()) {
-        cancelCardAnims();
+        cancelAllAnims();
         openFlag = false;
         closingFlag = false;
         stageEl.classList.remove('visible', 'is-closing');
         stageEl.classList.add('hidden');
+        ringEl.replaceChildren();
+        renderedSlots = [];
         onStateChange?.(false);
         return;
       }
@@ -453,182 +566,125 @@ const ChestCarousel = (() => {
       if (closingFlag) return;
       closingFlag = true;
       stageEl.classList.add('is-closing');
-      cancelCardAnims();
-      playBurstHalo(true);
+      cancelAllAnims();
 
-      const cards = Array.from(trackEl.children);
-      const vpRect = viewportEl.getBoundingClientRect();
-      const visibleCards = cards.filter((c) => {
-        const r = c.getBoundingClientRect();
-        return r.right > vpRect.left - 30 && r.left < vpRect.right + 30;
-      });
+      // Exact reverse-path return:
+      //   1. Center Radial Wheel retracts (0ms)
+      //   2. Top 3 slide straight UP off the top edge (right -> center -> left)
+      //   3. Left & Right edges slide straight back OUT to left & right screen edges
+      //   4. Bottom 3 sink straight DOWN back into the Dock bar (right -> center -> left)
+      const topSlots = renderedSlots.filter((s) => s.wave === 3).reverse();
+      const sideSlots = renderedSlots.filter((s) => s.wave === 2).reverse();
+      const bottomSlots = renderedSlots.filter((s) => s.wave === 1).reverse();
 
       const anims = [];
-      visibleCards.forEach((card, i) => {
-        const r = card.getBoundingClientRect();
-        const dx = origin.x - (r.left + r.width / 2);
-        const dy = origin.y - (r.top + r.height / 2);
-        const tilt = visibleCards.length >= 3 ? (i === 0 ? -9 : i === visibleCards.length - 1 ? 9 : 0) : 0;
-        const a = card.animate(
-          [
-            { opacity: 1, transform: 'translate3d(0, 0, 0) scale(1) rotate(0deg)' },
-            { opacity: 0.9, transform: `translate3d(${(dx * 0.25).toFixed(1)}px, -18px, 0) scale(0.84) rotate(${(tilt * 0.4).toFixed(1)}deg)`, offset: 0.28 },
-            { opacity: 0, transform: `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0) scale(0.14) rotate(${tilt}deg)` },
-          ],
-          { duration: 250, delay: i * 18, easing: 'cubic-bezier(0.38, 0.02, 0.68, 1)', fill: 'forwards' }
-        );
-        anims.push(a);
-      });
 
-      [pagerEl, prevBtn, nextBtn].forEach((el) => {
-        if (!el || el.classList.contains('hidden')) return;
+      anims.push(
+        wheelEl.animate(
+          [
+            { opacity: 1, transform: 'translate(-50%, -50%) scale(1) rotate(0deg)' },
+            { opacity: 0, transform: 'translate(-50%, -50%) scale(0.32) rotate(42deg)' },
+          ],
+          { duration: 190, delay: 0, easing: 'cubic-bezier(0.4, 0, 1, 1)', fill: 'forwards' }
+        )
+      );
+
+      let cursorDelay = 30;
+      topSlots.forEach((slot, idx) => {
+        const { start, retMid } = getOffscreenStartTransform(slot);
         anims.push(
-          el.animate(
-            [{ opacity: 1 }, { opacity: 0, transform: 'translateY(10px)' }],
-            { duration: 150, easing: 'ease-in', fill: 'forwards' }
+          slot.el.animate(
+            [
+              { opacity: 1, transform: 'translate3d(0, 0, 0) scale(1)' },
+              { opacity: 0.92, transform: retMid, offset: 0.2 },
+              { opacity: 0, transform: start },
+            ],
+            { duration: 220, delay: cursorDelay + idx * 32, easing: 'cubic-bezier(0.4, 0, 0.85, 1)', fill: 'forwards' }
           )
         );
       });
-      activeCardAnims = anims;
+      if (topSlots.length > 0) cursorDelay += 75 + (topSlots.length - 1) * 26;
+
+      sideSlots.forEach((slot, idx) => {
+        const { start, retMid } = getOffscreenStartTransform(slot);
+        anims.push(
+          slot.el.animate(
+            [
+              { opacity: 1, transform: 'translate3d(0, 0, 0) scale(1)' },
+              { opacity: 0.92, transform: retMid, offset: 0.2 },
+              { opacity: 0, transform: start },
+            ],
+            { duration: 230, delay: cursorDelay + idx * 32, easing: 'cubic-bezier(0.4, 0, 0.85, 1)', fill: 'forwards' }
+          )
+        );
+      });
+      if (sideSlots.length > 0) cursorDelay += 80;
+
+      bottomSlots.forEach((slot, idx) => {
+        const { start, retMid } = getOffscreenStartTransform(slot);
+        anims.push(
+          slot.el.animate(
+            [
+              { opacity: 1, transform: 'translate3d(0, 0, 0) scale(1)' },
+              { opacity: 0.92, transform: retMid, offset: 0.2 },
+              { opacity: 0, transform: start },
+            ],
+            { duration: 235, delay: cursorDelay + idx * 38, easing: 'cubic-bezier(0.4, 0, 0.85, 1)', fill: 'forwards' }
+          )
+        );
+      });
+
+      activeAnims = anims;
 
       const finish = () => {
-        cancelCardAnims();
+        if (!closingFlag) return;
+        cancelAllAnims();
         openFlag = false;
         closingFlag = false;
         stageEl.classList.remove('visible', 'is-closing');
         stageEl.classList.add('hidden');
+        ringEl.replaceChildren();
+        renderedSlots = [];
         onStateChange?.(false);
       };
 
-      const lastAnim = anims[anims.length - 1];
-      if (lastAnim) {
-        lastAnim.onfinish = finish;
-        lastAnim.oncancel = () => {
-          if (closingFlag) finish();
-        };
-      } else {
-        finish();
-      }
+      Promise.allSettled(anims.map((a) => a.finished)).then(finish);
     }
 
-    function toggle(nextOrigin) {
+    function toggle() {
       if (openFlag) close();
-      else open(nextOrigin);
+      else open();
     }
 
-    // Mouse wheel / trackpad horizontal & vertical sliding
-    stageEl.addEventListener('wheel', (e) => {
-      if (!openFlag || closingFlag || maxOffset <= 0) return;
-
-      const absX = Math.abs(e.deltaX);
-      const absY = Math.abs(e.deltaY);
-      const grid = e.target.closest('.chest-card-grid');
-
-      // If pointer is inside a scrollable card grid and scrolling vertically within bounds, let card scroll
-      if (grid && absY > absX && grid.scrollHeight > grid.clientHeight + 2) {
-        const atTop = grid.scrollTop <= 1;
-        const atBottom = grid.scrollTop + grid.clientHeight >= grid.scrollHeight - 2;
-        if ((e.deltaY < 0 && !atTop) || (e.deltaY > 0 && !atBottom)) {
-          return;
-        }
-      }
-
-      e.preventDefault();
-      const rawDelta = absX > absY ? e.deltaX : e.deltaY;
-      if (Math.abs(rawDelta) >= 55) {
-        // Discrete mouse wheel notch: glide smoothly straight to exact next/prev card slot
-        // (eliminates 0.82 undershoot + 155ms snap-back double-jerk!)
-        stepByCards(Math.sign(rawDelta));
-      } else {
-        // Precision trackpad / smooth-scroll wheel: continuous glide with gentle settle snap
-        slideBy(rawDelta * 1.65, true);
-      }
-    }, { passive: false });
-
-    // Horizontal drag-swipe with mouse across cards/headers/track
-    viewportEl.addEventListener('pointerdown', (e) => {
-      if (!openFlag || closingFlag || e.button !== 0 || maxOffset <= 0) return;
-      if (e.target.closest('button.add-cat, button.more, button.expand')) return;
-      dragState = {
-        pointerId: e.pointerId,
-        startX: e.clientX,
-        startY: e.clientY,
-        startOffset: targetOffset,
-        lastX: e.clientX,
-        velocity: 0,
-        moved: false,
-      };
-    });
-
-    window.addEventListener('pointermove', (e) => {
-      if (!dragState) return;
-      const dx = e.clientX - dragState.startX;
-      const dy = e.clientY - dragState.startY;
-      if (!dragState.moved) {
-        if (Math.abs(dx) < 8 || Math.abs(dx) < Math.abs(dy) * 1.15) return;
-        dragState.moved = true;
-        viewportEl.classList.add('is-dragging');
-        clearTimeout(snapTimer);
-        try { viewportEl.setPointerCapture(dragState.pointerId); } catch {}
-      }
-      dragState.velocity = e.clientX - dragState.lastX;
-      dragState.lastX = e.clientX;
-      targetOffset = clamp(dragState.startOffset - dx, 0, maxOffset);
-      currentOffset = targetOffset;
-      applyTrackTransform();
-    });
-
-    const endDrag = () => {
-      if (!dragState) return;
-      const st = dragState;
-      dragState = null;
-      viewportEl.classList.remove('is-dragging');
-      if (st.moved) {
-        targetOffset = clamp(targetOffset - st.velocity * 5, 0, maxOffset);
-        snapToNearest();
-        // Suppress accidental click right after horizontal swipe
-        const blockClick = (ev) => {
-          ev.stopPropagation();
-          ev.preventDefault();
-        };
-        viewportEl.addEventListener('click', blockClick, { capture: true, once: true });
-        setTimeout(() => viewportEl.removeEventListener('click', blockClick, { capture: true }), 60);
-      }
-    };
-    window.addEventListener('pointerup', endDrag);
-    window.addEventListener('pointercancel', endDrag);
-
-    // Clicking empty desktop space anywhere outside cards/controls immediately closes the chest
-    stageEl.addEventListener('pointerdown', (e) => {
-      if (!openFlag || closingFlag || e.button !== 0) return;
-      if (isMenuOpen?.()) return;
-      if (e.target.closest('.chest-card, .chest-nav-btn, .chest-pager, .chest-empty-card')) return;
+    wheelHubEl?.addEventListener('click', (e) => {
+      e.stopPropagation();
       close();
     });
 
-    prevBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      stepByCards(-1);
-    });
-    nextBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      stepByCards(1);
+    // Click ANY empty area outside the 3x3 cube cards & center wheel -> reverse-path return!
+    stageEl.addEventListener('pointerdown', (e) => {
+      if (!openFlag || closingFlag || e.button !== 0) return;
+      if (isMenuOpen?.()) return;
+      if (e.target.closest('.chest-card, .chest-wheel')) return;
+      close();
     });
 
-    window.addEventListener('keydown', (e) => {
+    // Mouse-wheel page flip when > 8 boxes exist and pointer is outside a scrollable card grid
+    stageEl.addEventListener('wheel', (e) => {
       if (!openFlag || closingFlag) return;
-      if (e.key === 'ArrowLeft') {
-        e.preventDefault();
-        stepByCards(-1);
-      } else if (e.key === 'ArrowRight') {
-        e.preventDefault();
-        stepByCards(1);
-      }
-    });
+      if (e.target.closest('.chest-card-grid')) return;
+      const total = getScan()?.boxes?.length || 0;
+      const pageCount = Math.ceil(total / PAGE_CAPACITY);
+      if (pageCount <= 1) return;
+      e.preventDefault();
+      const dir = (e.deltaY || e.deltaX) > 0 ? 1 : -1;
+      switchPage((currentPage + dir + pageCount) % pageCount);
+    }, { passive: false });
 
     window.addEventListener('resize', () => {
-      if (!openFlag) return;
-      renderCards();
+      if (!openFlag || closingFlag) return;
+      if (Math.abs(window.innerWidth - lastLayoutW) <= 8 && Math.abs(window.innerHeight - lastLayoutH) <= 8) return;
+      renderRing();
     });
 
     return {
@@ -637,7 +693,7 @@ const ChestCarousel = (() => {
       toggle,
       isOpen: () => openFlag,
       refresh: () => {
-        if (openFlag && !closingFlag) renderCards();
+        if (openFlag && !closingFlag) renderRing();
       },
     };
   }

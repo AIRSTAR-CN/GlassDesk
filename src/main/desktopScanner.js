@@ -97,6 +97,36 @@ function classifyItem(isDir, ext) {
   return 'others';
 }
 
+const builtinIds = new Set(BUILTIN_CATEGORIES.map(c => c.id));
+
+// Dragging changes membership only. Use the scanned item, never a path received
+// from an external drop or a renderer-supplied filesystem operation.
+function categoryMovePatch(config, scan, { from, to, itemId } = {}) {
+  const source = scan?.boxes?.find(box => box.id === from);
+  const item = source?.items?.find(i => i.id === itemId);
+  if (!item || from === to) return null;
+  const custom = config.customBoxes || [];
+  if (to !== null && !builtinIds.has(to) && !custom.some(b => b.id === to)) return null;
+  const key = item.path.toLowerCase();
+  const other = p => p.toLowerCase() !== key;
+  const moves = (config.categoryMoves || []).filter(m => other(m.path));
+  if (to !== null) {
+    moves.push({ path: item.path, boxId: to, external: item.source === 'external' });
+  }
+  const customBoxes = custom.map(box => {
+    if (box.id === to) {
+      const paths = (box.itemPaths || []).filter(other);
+      return { ...box, itemPaths: [...paths, item.path],
+        excludedPaths: (box.excludedPaths || []).filter(other) };
+    }
+    if (box.id === from) {
+      return { ...box, itemPaths: (box.itemPaths || []).filter(other) };
+    }
+    return box;
+  });
+  return { customBoxes, categoryMoves: moves };
+}
+
 class DesktopScanner {
   constructor(app, iconService, configStore) {
     this.app = app;
@@ -192,8 +222,15 @@ class DesktopScanner {
     const cfg = this.configStore.get();
     const itemByLowerPath = new Map(rawItems.map((it) => [it.path.toLowerCase(), it]));
     const extraEntries = [];
-
-    for (const custom of cfg.customBoxes || []) {
+    const customPaths = new Map((cfg.customBoxes || []).map(b =>
+      [b.id, new Set((b.itemPaths || []).map(p => p.toLowerCase()))]));
+    const manual = new Map();
+    for (const m of cfg.categoryMoves || []) {
+      const key = m.path.toLowerCase();
+      if (builtinIds.has(m.boxId) || customPaths.get(m.boxId)?.has(key)) manual.set(key, m);
+    }
+    const externalPins = [...manual.values()].filter(m => m.external && builtinIds.has(m.boxId));
+    for (const custom of [...(cfg.customBoxes || []), { itemPaths: externalPins.map(m => m.path) }]) {
       for (const p of custom.itemPaths || []) {
         const key = String(p || '').toLowerCase();
         if (!key || itemByLowerPath.has(key)) continue;
@@ -232,6 +269,7 @@ class DesktopScanner {
     const iconMap = await this.iconService.ensureIcons(allForIcons);
     for (const item of allForIcons) {
       item.iconUrl = iconMap.get(item.path) || null;
+      item.manualCategory = manual.get(item.id)?.boxId || null;
     }
 
     // Resolve custom boxes first so exclusive custom categories cleanly claim their desktop items
@@ -263,7 +301,7 @@ class DesktopScanner {
       // 2. Optional smart auto-match rules (keywords / extensions) on desktop items
       if (keywords.length > 0 || exts.length > 0) {
         for (const item of rawItems) {
-          if (excludedSet.has(item.id) || pickedMap.has(item.id)) continue;
+          if (item.manualCategory || excludedSet.has(item.id) || pickedMap.has(item.id)) continue;
           const nameLower = item.name.toLowerCase();
           const fileLower = item.fileName.toLowerCase();
           const hitKeyword = keywords.some((kw) => nameLower.includes(kw) || fileLower.includes(kw));
@@ -307,10 +345,14 @@ class DesktopScanner {
     for (const cat of BUILTIN_CATEGORIES) {
       bucketMap.set(cat.id, []);
     }
-    for (const item of rawItems) {
-      if (claimedPaths.has(item.id)) continue;
-      const arr = bucketMap.get(item.category) || bucketMap.get('others');
-      arr.push(item);
+    for (const item of allForIcons) {
+      if (item.manualCategory) {
+        // A custom destination already owns the item via itemPaths, even when
+        // its automatic rule is non-exclusive. A built-in can take any type.
+        bucketMap.get(item.manualCategory)?.push(item);
+      } else if (item.source !== 'external' && !claimedPaths.has(item.id)) {
+        (bucketMap.get(item.category) || bucketMap.get('others')).push(item);
+      }
     }
 
     const boxes = [];
@@ -334,6 +376,7 @@ class DesktopScanner {
     return {
       scanIncomplete,
       totalItems: rawItems.length,
+      builtinCategories: BUILTIN_CATEGORIES,
       boxes,
       allItems: rawItems,
       desktopDirs: dirs.map((d) => d.dir),
@@ -371,4 +414,4 @@ class DesktopScanner {
   }
 }
 
-module.exports = { DesktopScanner };
+module.exports = { DesktopScanner, categoryMovePatch };

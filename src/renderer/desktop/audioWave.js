@@ -2,11 +2,12 @@
 // Renders on a HiDPI canvas driven by real-time Windows WASAPI Loopback FFT frames.
 const AudioWave = (() => {
   const BANDS = 24;
-  const STYLE_ORDER = ['hybrid', 'fluid', 'bars'];
+  const STYLE_ORDER = ['hybrid', 'fluid', 'bars', 'aurora'];
   const STYLE_LABELS = {
     hybrid: '流体+细柱',
     fluid: '流体声波',
     bars: '细腻细柱',
+    aurora: '极光微粒',
   };
 
   const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
@@ -197,6 +198,7 @@ const AudioWave = (() => {
     }
 
     function getPalette() {
+      if (Liquid.colors()) return Liquid.colors();
       if (theme === 'dark-frost') {
         return {
           barTop: 'rgba(186, 230, 255, 0.92)',
@@ -283,6 +285,22 @@ const AudioWave = (() => {
       ctx.restore();
 
       const style = cfg.style || 'hybrid';
+      if (style === 'aurora') {
+        drawSymmetricalFluidWaves(pal,cx,cy,halfSpan,maxUp,.85,energy);
+        ctx.save();
+        ctx.fillStyle=pal.peak;
+        for(let i=0;i<58;i++){
+          const t=i/58,life=(i*.618+phase*.13)%1;
+          const strength=smoothBands[Math.floor(t*BANDS)]||0;
+          const x=halfSpan*(t*.9+.016*Math.sin(i+phase));
+          const y=cy-maxUp*Math.sin(life*1.8)*(.13+.68*strength+.22*smoothBass)*(1-t*.55);
+          ctx.globalAlpha=Math.sin(life*Math.PI)*Math.min(1,energy*1.8);
+          for(const dir of [-1,1]){
+            ctx.beginPath();ctx.arc(cx+dir*x,y,.65+strength*1.25,0,Math.PI*2);ctx.fill();
+          }
+        }
+        ctx.restore();
+      }
       if (style === 'fluid' || style === 'hybrid') {
         drawSymmetricalFluidWaves(pal, cx, cy, halfSpan, maxUp, style === 'hybrid' ? 0.82 : 1.0, energy);
       }

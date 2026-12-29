@@ -66,15 +66,13 @@
   const spotlightResults = document.getElementById('spotlight-results');
 
   const chestStage = document.getElementById('chest-stage');
-  const chestBurst = document.getElementById('chest-burst');
-  const chestTrayWrap = document.getElementById('chest-tray-wrap');
-  const chestViewport = document.getElementById('chest-viewport');
-  const chestTrack = document.getElementById('chest-track');
-  const chestPrevBtn = document.getElementById('chest-prev-btn');
-  const chestNextBtn = document.getElementById('chest-next-btn');
-  const chestPager = document.getElementById('chest-pager');
-  const chestDots = document.getElementById('chest-dots');
-  const chestHint = document.getElementById('chest-hint');
+  const chestRing = document.getElementById('chest-ring');
+  const chestWheel = document.getElementById('chest-wheel');
+  const chestWheelPointer = document.getElementById('chest-wheel-pointer');
+  const chestWheelNodes = document.getElementById('chest-wheel-nodes');
+  const chestWheelHub = document.getElementById('chest-wheel-hub');
+  const chestHubTitle = document.getElementById('chest-hub-title');
+  const chestHubSub = document.getElementById('chest-hub-sub');
 
   const settingsBackdrop = document.getElementById('settings-backdrop');
   const newboxBackdrop = document.getElementById('newbox-backdrop');
@@ -275,7 +273,7 @@
       clearTimeout(el._edgeCloseTimer);
       clearTimeout(el._edgeShapeTimer);
       el._edgeCloseTimer = setTimeout(() => {
-        if (dragging || menuOpen() || modalOpen()) return;
+        if (dragging || draggingItemPayload || menuOpen() || modalOpen()) return;
         const r = el.getBoundingClientRect();
         if (pointer.x >= r.left - 4 && pointer.x <= r.right + 4 && pointer.y >= r.top - 4 && pointer.y <= r.bottom + 4) {
           return;
@@ -290,7 +288,7 @@
 
   function hitTest() {
     const hit = document.elementFromPoint(pointer.x, pointer.y);
-    const ignore = !dragging && !modalOpen() && !chestOpen() && !menuOpen() && !hit?.closest('.interactive-surface');
+    const ignore = !draggingItemPayload && !dragging && !modalOpen() && !chestOpen() && !menuOpen() && !hit?.closest('.interactive-surface');
     if (ignore !== state.lastIgnoreMouse) {
       state.lastIgnoreMouse = ignore;
       api.setIgnoreMouse(ignore);
@@ -310,7 +308,7 @@
       ? 'dialog'
       : isChest
         ? 'chest'
-        : dragging
+        : dragging || draggingItemPayload
           ? 'drag'
           : finishIntro
             ? 'intro'
@@ -321,8 +319,13 @@
                 : 'rest';
     const rects = [];
     if (mode === 'rest') {
+      const showcase=document.body.classList.contains('music-showcase');
+      if(showcase){
+        const glow=document.getElementById('album-aura');
+        rects.push({x:glow.offsetLeft,y:glow.offsetTop,width:glow.offsetWidth,height:glow.offsetHeight});
+      }
       const orgMode = getOrganizeMode();
-      if (orgMode !== 'dock-chest') {
+      if (!showcase && orgMode !== 'dock-chest') {
         for (const el of boxesContainer.children) {
           if (!el || el.classList.contains('hidden')) continue;
           if (orgMode === 'edge-peek' && el.classList.contains('edge-box')) {
@@ -407,10 +410,14 @@
   let preblurredWpKey = '';
   let preblurredWpSeq = 0;
   let preblurredWpTimer = null;
+  let wallpaperReady = Promise.resolve();
+  let finishWallpaper = () => {};
 
   function clearPreblurredWallpaper() {
+    finishWallpaper();
     clearTimeout(preblurredWpTimer);
     preblurredWpKey = '';
+    Liquid.sample(null);
     preblurredWpSeq++;
     document.body.classList.remove('has-preblurred-wp');
     if (preblurredWpBlobUrl) {
@@ -430,11 +437,14 @@
     }
 
     clearTimeout(preblurredWpTimer);
+    finishWallpaper();
+    wallpaperReady = new Promise(resolve => { finishWallpaper = resolve; });
+    const settle = finishWallpaper;
     const seq = ++preblurredWpSeq;
     preblurredWpTimer = setTimeout(() => {
       const img = new Image();
       img.onload = () => {
-        if (seq !== preblurredWpSeq || !img.naturalWidth || !img.naturalHeight) return;
+        if (seq !== preblurredWpSeq || !img.naturalWidth || !img.naturalHeight) return settle();
         try {
           const scale = targetW / Math.max(1, window.innerWidth);
           const scaledBlur = Math.max(1, Math.round(blurPx * scale * 10) / 10);
@@ -444,7 +454,7 @@
           work.width = targetW + pad * 2;
           work.height = targetH + pad * 2;
           const wctx = work.getContext('2d');
-          if (!wctx) return;
+          if (!wctx) return settle();
 
           // Cover-fit image onto expanded canvas so edge pixels never darken during blur
           const imgRatio = img.naturalWidth / img.naturalHeight;
@@ -475,28 +485,42 @@
           out.width = targetW;
           out.height = targetH;
           const octx = out.getContext('2d');
-          if (!octx) return;
+          if (!octx) return settle();
           octx.drawImage(work, pad, pad, targetW, targetH, 0, 0, targetW, targetH);
 
+          Liquid.sample(out);
           out.toBlob((blob) => {
-            if (!blob || seq !== preblurredWpSeq) return;
+            if (!blob || seq !== preblurredWpSeq) return settle();
             const nextUrl = URL.createObjectURL(blob);
             const prevUrl = preblurredWpBlobUrl;
             preblurredWpBlobUrl = nextUrl;
             preblurredWpKey = key;
+            const preview = new Image();
+            preview.src = nextUrl;
+            preview.decode().then(settle, settle);
             document.documentElement.style.setProperty('--wallpaper', `url("${nextUrl}")`);
             document.body.classList.add('has-preblurred-wp');
             if (prevUrl) {
               setTimeout(() => { try { URL.revokeObjectURL(prevUrl); } catch {} }, 1000);
             }
           }, 'image/jpeg', 0.88);
-        } catch {}
+        } catch { settle(); }
       };
+      img.onerror = () => {
+        // The CSS sample can still use the original URL when a provider
+        // disallows canvas access. Discard the stale tone map.
+        if (seq === preblurredWpSeq) Liquid.sample(null);
+        settle();
+      };
+      img.crossOrigin = 'anonymous';
       img.src = rawUrl;
     }, preblurredWpBlobUrl ? 85 : 0);
   }
 
   function applyConfig(cfg) {
+    Liquid.apply(cfg);
+    for (const box of document.querySelectorAll('[data-feature]')) box.checked = !!cfg[box.dataset.feature];
+    document.getElementById('open-shelf').disabled = !cfg.shelfEnabled;
     state.config = cfg;
     const root = document.documentElement;
     root.dataset.theme = cfg.theme;
@@ -533,6 +557,135 @@
   const plusGlyph = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M10 4.5v11M4.5 10h11"/></svg>';
   const dots = '<svg viewBox="0 0 20 20" fill="currentColor"><circle cx="4" cy="10" r="1.45"/><circle cx="10" cy="10" r="1.45"/><circle cx="16" cy="10" r="1.45"/></svg>';
   let draggingItemPayload = null;
+  let targets = null, pendingArrival = null;
+  const targetSelector = '.glass-box.drop-target, .move-target.drop-target';
+
+  async function moveItem({from, item}, destination) {
+    const arrival = { id: item.id, to: destination?.id };
+    pendingArrival = arrival;
+    try {
+      const result = await api.moveBoxItem(from, destination?.id ?? null, item.id);
+      if (!result?.ok) { showToast('分类或文件已变更，请重试'); return; }
+      showToast(destination ? '已将「'+item.name+'」移至「'+destination.name+'」'
+        : item.source === 'external' ? '已移出分类，原文件未改动' : '已恢复自动分类');
+    } catch { showToast('调整分类失败，请重试'); }
+    finally { if (pendingArrival === arrival) pendingArrival = null; }
+  }
+
+  function finishItemDrag() {
+    if (!draggingItemPayload) return;
+    draggingItemPayload = null;
+    api.itemDrag(false);
+    targets?.remove();
+    targets = null;
+    document.body.classList.remove('sorting-items');
+    document.querySelectorAll(targetSelector).forEach(el => el.classList.remove('drop-target'));
+    syncSurface();
+    retractAllEdgeBoxes(300);
+  }
+
+  function bindCategoryDrop(el, box) {
+    const allowed = e => draggingItemPayload ? draggingItemPayload.from !== box.id
+      : box.isCustom && Array.from(e.dataTransfer?.types || []).includes('Files');
+    el.addEventListener('dragover', e => {
+      if (!allowed(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      pointer = { x:e.clientX, y:e.clientY };
+      e.dataTransfer.dropEffect = draggingItemPayload && !box.shelf ? 'move' : 'copy';
+      if (!el.classList.contains('drop-target')) {
+        document.querySelectorAll(targetSelector).forEach(b=>b.classList.remove('drop-target'));
+        el.classList.add('drop-target');
+        if (el.classList.contains('edge-box')) {
+          clearTimeout(el._edgeCloseTimer);
+          el.classList.add('is-edge-open');
+          syncSurface();
+        }
+      }
+    });
+    el.addEventListener('dragleave', e => {
+      if (!el.contains(e.relatedTarget)) el.classList.remove('drop-target');
+    });
+    el.addEventListener('drop', async e => {
+      el.classList.remove('drop-target');
+      if (!allowed(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const source = draggingItemPayload;
+      if (source) {
+        pointer = { x:e.clientX, y:e.clientY };
+        finishItemDrag();
+        if (box.shelf) api.collectItem(source.item.path);
+        else await moveItem(source, box);
+        return;
+      }
+      // A file dragged from Explorer is still added by reference to a custom box.
+      const files = Array.from(e.dataTransfer.files || [], f=>api.getFilePath(f)).filter(Boolean);
+      if (files.length) {
+        try {
+          const result = await api.addItemsToCustomBox(box.id, files);
+          showToast(result?.ok ? '已加入「'+box.name+'」' : '添加失败');
+        } catch { showToast('添加失败，请重试'); }
+      }
+    });
+  }
+
+  // The compact strip keeps off-page, tucked and currently empty categories
+  // reachable without rebuilding the source DOM in the middle of a Windows drag.
+  function showDragTargets(from) {
+    targets = document.createElement('div');
+    targets.className = 'move-strip interactive-surface';
+    const boxes = state.scan.boxes.slice();
+    for (const cat of state.scan.builtinCategories || []) {
+      if (!boxes.some(b=>b.id===cat.id)) boxes.push(cat);
+    }
+    if (state.config.shelfEnabled) boxes.push({id:'file-shelf',name:'暂存',accent:'#7592bf',shelf:true});
+    for (const box of boxes) {
+      if (box.id === from) continue;
+      const chip = document.createElement('div');
+      chip.className = 'move-target';
+      chip.dataset.boxId = box.id;
+      chip.style.setProperty('--tone', box.accent || '#5477f2');
+      chip.textContent = box.name;
+      chip.title = box.shelf ? '仅暂存，不改变分类' : '移至「'+box.name+'」';
+      bindCategoryDrop(chip,box);
+      targets.appendChild(chip);
+    }
+    targets.addEventListener('dragover', e=>{
+      const r = targets.getBoundingClientRect();
+      if (e.clientY<r.top+14) targets.scrollTop -= 14;
+      if (e.clientY>r.bottom-14) targets.scrollTop += 14;
+    }, true);
+    document.body.appendChild(targets);
+  }
+
+  function bindItemDrag(tile,item,box) {
+    tile.draggable = true;
+    tile.addEventListener('dragstart', e => {
+      if (!e.dataTransfer) return;
+      e.dataTransfer.effectAllowed = 'copyMove';
+      e.dataTransfer.setData('text/plain', item.path);
+      e.dataTransfer.setData('application/x-glassdesk-item', item.path);
+      const img = tile.querySelector('img');
+      if (img?.naturalWidth) e.dataTransfer.setDragImage(img, 18, 18);
+      draggingItemPayload = {from:box.id,item};
+      api.itemDrag(true);
+      document.body.classList.add('sorting-items');
+      showDragTargets(box.id);
+      syncSurface();
+    });
+    tile.addEventListener('dragend', finishItemDrag);
+  }
+
+  // Keep the drag inside GlassDesk when crossing transparent desktop gaps.
+  document.addEventListener('dragover', e => {
+    if (!draggingItemPayload) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect='none';
+  });
+  document.addEventListener('drop', e => {
+    if (draggingItemPayload) { e.preventDefault(); finishItemDrag(); }
+  });
 
   function renderBoxes(added = new Set(), { animateEdgeTuck = false } = {}) {
     if (!state.scan) return;
@@ -549,7 +702,7 @@
 
     const isEdgePeek = orgMode === 'edge-peek';
     const layout = isEdgePeek
-      ? Shelves.edgeLayout(state.scan.boxes, cfg)
+      ? Shelves.edgeLayout(state.scan.boxes, cfg, page)
       : Shelves.layout(state.scan.boxes, cfg, page);
     page = layout.page;
     const scroll = new Map(Array.from(boxesContainer.children, el =>
@@ -569,6 +722,7 @@
       el.style.setProperty('--head', header + 'px');
       el.style.setProperty('--tint', box.accent);
       Shelves.place(el, x, y);
+      Liquid.contrast(el);
       el.innerHTML = '<div class="sample"></div>' +
         (isEdgePeek
           ? '<div class="edge-peek-tab" aria-hidden="true">' +
@@ -581,7 +735,7 @@
         '<i class="symbol">' + (CATEGORY_SVGS[box.icon] || CATEGORY_SVGS.star) + '</i>' +
         '<h2>' + escapeHtml(box.name) + '</h2><span class="number">' + box.items.length + '</span>' +
         '<span class="spacer"></span>' +
-        (!isEdgePeek && layout.pages > 1 ? '<button class="next" title="下一页分组">' + (page + 1) + '/' + layout.pages + ' ›</button>' : '') +
+        (layout.pages > 1 ? '<button class="next" title="下一页分组">' + (page + 1) + '/' + layout.pages + ' ›</button>' : '') +
         '<button class="add-cat" title="新建自定义分类栏">' + plusGlyph + '</button>' +
         '<button class="more" title="分类管理与设置">' + dots + '</button>' +
         '<button class="expand" title="扩散到屏幕中央展开">' + expandGlyph + '</button></div>' +
@@ -607,15 +761,7 @@
           e.stopPropagation(); e.preventDefault();
           showItemContextMenu(e.clientX, e.clientY, item, box);
         };
-        tile.addEventListener('dragstart', e => {
-          draggingItemPayload = { path: item.path, name: item.name, fromBoxId: box.id, fromIsCustom: box.isCustom };
-          e.dataTransfer.effectAllowed = 'copyMove';
-          try { e.dataTransfer.setData('text/plain', item.path); } catch {}
-        });
-        tile.addEventListener('dragend', () => {
-          draggingItemPayload = null;
-          boxesContainer.querySelectorAll('.glass-box.drop-target').forEach(b => b.classList.remove('drop-target'));
-        });
+        bindItemDrag(tile, item, box);
         grid.append(tile);
         if (added.has(item.id) && Shelves.motion()) {
           tile.animate([{ transform: 'translateY(-20px) scale(.65)', opacity: 0 },
@@ -624,51 +770,7 @@
         }
       });
 
-      // Drag-and-drop into custom category boxes (from other shelves OR Windows Explorer)
-      el.addEventListener('dragover', e => {
-        const hasExternalFiles = Array.from(e.dataTransfer?.types || []).includes('Files');
-        const canAcceptInternal = draggingItemPayload && draggingItemPayload.fromBoxId !== box.id &&
-          (box.isCustom || draggingItemPayload.fromIsCustom);
-        if ((box.isCustom && hasExternalFiles) || canAcceptInternal) {
-          e.preventDefault();
-          e.dataTransfer.dropEffect = 'copy';
-          el.classList.add('drop-target');
-          if (isEdgePeek && !el.classList.contains('is-edge-open')) {
-            el.classList.add('is-edge-open');
-            syncSurface();
-          }
-        }
-      });
-      el.addEventListener('dragleave', e => {
-        if (!el.contains(e.relatedTarget)) el.classList.remove('drop-target');
-      });
-      el.addEventListener('drop', async e => {
-        el.classList.remove('drop-target');
-        const externalFiles = Array.from(e.dataTransfer?.files || [])
-          .map(f => (api.getFilePath ? api.getFilePath(f) : f?.path))
-          .filter(Boolean);
-        if (box.isCustom && externalFiles.length > 0 && !draggingItemPayload) {
-          e.preventDefault();
-          await api.addItemsToCustomBox(box.id, externalFiles);
-          showToast(`已将 ${externalFiles.length} 个项目加入「${box.name}」`);
-          return;
-        }
-        if (draggingItemPayload && draggingItemPayload.fromBoxId !== box.id) {
-          e.preventDefault();
-          const payload = draggingItemPayload;
-          draggingItemPayload = null;
-          if (box.isCustom) {
-            await api.addItemToCustomBox(box.id, payload.path);
-            if (payload.fromIsCustom) {
-              await api.removeItemFromCustomBox(payload.fromBoxId, payload.path);
-            }
-            showToast(`已将「${payload.name}」放入「${box.name}」`);
-          } else if (payload.fromIsCustom) {
-            await api.removeItemFromCustomBox(payload.fromBoxId, payload.path);
-            showToast(`已将「${payload.name}」移回默认分类`);
-          }
-        }
-      });
+      bindCategoryDrop(el, box);
 
       const expand = () => openBoxWithDiffusionAnimation(box.id, el);
       el.onclick = () => {
@@ -750,7 +852,7 @@
           clearTimeout(el._edgeCloseTimer);
           clearTimeout(el._edgeShapeTimer);
           el._edgeCloseTimer = setTimeout(() => {
-            if (dragging || menuOpen() || modalOpen()) return;
+            if (dragging || draggingItemPayload || menuOpen() || modalOpen()) return;
             el.classList.remove('is-edge-open');
             el._edgeShapeTimer = setTimeout(() => {
               if (!el.classList.contains('is-edge-open')) syncSurface();
@@ -1042,6 +1144,8 @@
         `;
       }
 
+      tile.querySelector('img').draggable = false;
+      bindItemDrag(tile, item, box);
       tile.addEventListener('click', (e) => {
         e.stopPropagation();
         hideContextMenu();
@@ -1082,6 +1186,7 @@
     const customBoxes = (state.scan?.boxes || []).filter((b) => b.isCustom);
     const actions = [
       { label: '打开项目', onClick: () => openItemAction(item) },
+      ...(state.config.shelfEnabled ? [{label:'暂存到文件中转站',onClick:()=>api.collectItem(item.path)}] : []),
       { label: '在资源管理器中定位', onClick: () => window.glassAPI.revealItem(item.path) },
       {
         label: '固定到底部 Dock 栏',
@@ -1099,6 +1204,12 @@
       },
     ];
 
+    if (box && item.manualCategory === box.id && !box.isCustom) {
+      actions.push({
+        label: item.source === 'external' ? '移出分类（不删原文件）' : '恢复自动分类',
+        onClick: () => moveItem({from:box.id, item}, null),
+      });
+    }
     if (box?.isCustom) {
       actions.push({ divider: true });
       actions.push({
@@ -1223,6 +1334,17 @@
     });
   }
 
+  function updateBridgeStatusUI(st) {
+    const pill = document.getElementById('netease-bridge-status');
+    if (!pill) return;
+    const connected = Boolean(st?.connected || st?.bridgeConnected);
+    const port = st?.port || st?.bridgePort;
+    pill.classList.toggle('is-connected', connected);
+    pill.textContent = connected
+      ? `已连接 · 0ms 精确同步${port ? ` (:${port})` : ''}`
+      : '未连接（常规模式）';
+  }
+
   /* === Settings Modal === */
   async function openSettings() {
     hideContextMenu();
@@ -1231,6 +1353,7 @@
       const el = document.getElementById('chk-auto-start');
       if (el && res) el.checked = Boolean(res.enabled);
     }).catch(() => {});
+    api.getNetEaseBridgeStatus?.().then(updateBridgeStatusUI).catch(() => {});
     await prepareAndShowBackdrop(320);
     settingsBackdrop.classList.remove('hidden');
   }
@@ -1242,7 +1365,7 @@
   const ORGANIZE_MODE_DESCS = {
     default: '默认在桌面完整显示所有磨砂分类框。',
     'edge-peek': '分类框全部嵌入屏幕边缘，仅露出分类名标签；鼠标悬停标签即顺滑展开，移走自动收回。',
-    'dock-chest': '隐藏桌面分类框，并在 Dock 回收站左侧新增「文件管理集」；点击如开箱般吐出分类框（一次显示 3 个，滑轮/拖动左右浏览，点空白处关闭）。',
+    'dock-chest': '隐藏桌面分类框，并在 Dock 回收站左侧新增「文件管理集」；点击后底部 3 框从 Dock 依次展开、左右边缘与顶部 3 框接力弹出，中央浮现快捷功能转盘，点空白处沿原路径动画收回。',
   };
 
   function syncSettingsUI() {
@@ -1317,6 +1440,8 @@
     const lwCfg = cfg.lyricsWheel || {};
     const chkLw = document.getElementById('chk-lyrics-enabled');
     if (chkLw) chkLw.checked = lwCfg.enabled !== false;
+    const chkBridge = document.getElementById('chk-lyrics-bridge');
+    if (chkBridge) chkBridge.checked = lwCfg.neteaseBridge !== false;
     document.querySelectorAll('#setting-lyrics-cover .seg-btn').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.val === (lwCfg.coverMode || 'album'));
     });
@@ -1366,7 +1491,16 @@
         retractAllEdgeBoxes(40);
       }
     });
+    let lastResizeW = window.innerWidth;
+    let lastResizeH = window.innerHeight;
     window.addEventListener('resize', () => {
+      const rw = window.innerWidth;
+      const rh = window.innerHeight;
+      // Ignore the tiny 4px Wallpaper-Engine-friendly bounds trim when toggling 'chest' mode
+      // so opening/closing 文件管理集 never triggers wallpaper re-blur, box rerender, or widget jitter.
+      if (Math.abs(rw - lastResizeW) <= 8 && Math.abs(rh - lastResizeH) <= 8) return;
+      lastResizeW = rw;
+      lastResizeH = rh;
       finishIntro?.();
       finishReveal?.();
       if (state.config) {
@@ -1512,6 +1646,10 @@
     document.getElementById('chk-hide-icons').onchange = e => api.updateConfig({ hideOriginalIcons: e.target.checked });
     document.getElementById('chk-play-intro').onchange = e => api.updateConfig({ playIntroOnLaunch: e.target.checked });
 
+    for (const box of document.querySelectorAll('[data-feature]')) {
+      box.onchange = () => api.updateConfig({[box.dataset.feature]:box.checked});
+    }
+    document.getElementById('open-shelf').onclick = () => api.collectItem();
     modalCloseBtn.addEventListener('click', closeExpandedModal);
     expandedBackdrop.addEventListener('click', (e) => {
       if (e.target === expandedBackdrop) closeExpandedModal();
@@ -1665,13 +1803,17 @@
         showToast('所选项目已在 Dock 栏中');
       }
     });
-    document.getElementById('btn-import-taskbar-pins').addEventListener('click', async () => {
-      const res = await window.glassAPI.importTaskbarPins();
-      if (res && res.added > 0) {
-        showToast(`已从 Windows 任务栏同步 ${res.added} 个固定应用到 Dock`);
-      } else {
-        showToast('Windows 任务栏固定应用已全部同步在 Dock 中');
-      }
+    document.getElementById('btn-import-taskbar-pins').addEventListener('click', async e => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      try {
+        const res = await window.glassAPI.importTaskbarPins();
+        if (!res?.ok) showToast('未读取到固定应用，请检查 Windows 任务栏后重试');
+        else if (res.added) showToast('已从 Windows 任务栏同步 ' + res.added + ' 个固定应用到 Dock');
+        else showToast('未发现新的固定应用');
+      } catch {
+        showToast('读取任务栏失败，请稍后重试');
+      } finally { btn.disabled = false; }
     });
     document.getElementById('chk-dock-autohide').addEventListener('change', async (e) => {
       await window.glassAPI.updateConfig({ dock: { autoHide: e.target.checked } });
@@ -1737,6 +1879,39 @@
       applyConfig(next);
       syncSurface();
       showToast('歌词转盘已重置到桌面居中位置');
+    });
+    document.getElementById('chk-lyrics-bridge')?.addEventListener('change', async (e) => {
+      const next = await window.glassAPI.updateConfig({ lyricsWheel: { neteaseBridge: e.target.checked } });
+      applyConfig(next);
+      api.getNetEaseBridgeStatus?.().then(updateBridgeStatusUI).catch(() => {});
+    });
+    document.getElementById('btn-enable-netease-bridge')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      const orig = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = '正在重启网易云并建立精确连接...';
+      try {
+        const res = await window.glassAPI.enableNetEaseBridge({ patchShortcuts: true });
+        if (res && res.ok) {
+          updateBridgeStatusUI({ connected: res.connected, port: res.port });
+          if (res.connected) {
+            showToast(`已连接网易云毫秒级同步（端口 ${res.port}）${res.patchedShortcuts ? ` · 已同步更新 ${res.patchedShortcuts} 个快捷方式` : ''}`);
+          } else {
+            showToast('已携带调试参数重启网易云，等待页面加载完成将自动连接');
+          }
+        } else {
+          showToast(res?.error || '未能开启网易云精确同步');
+        }
+      } finally {
+        btn.disabled = false;
+        btn.textContent = orig;
+      }
+    });
+    document.getElementById('btn-restore-netease-shortcuts')?.addEventListener('click', async () => {
+      const res = await window.glassAPI.restoreNetEaseShortcuts();
+      if (res && res.ok) {
+        showToast(res.updated > 0 ? `已还原 ${res.updated} 个网易云快捷方式` : '网易云快捷方式已是默认状态');
+      }
     });
     document.getElementById('chk-auto-start')?.addEventListener('change', async (e) => {
       const want = e.target.checked;
@@ -1818,7 +1993,8 @@
         closeCategoryDialog();
         showToast(`已更新分类栏「${name}」`);
       } else {
-        const cap = Shelves.layout(state.scan.boxes, state.config, 0).capacity;
+        const layout = getOrganizeMode() === 'edge-peek' ? Shelves.edgeLayout : Shelves.layout;
+        const cap = layout(state.scan.boxes, state.config, 0).capacity;
         page = Math.floor(state.scan.boxes.length / Math.max(1, cap));
         await window.glassAPI.createCustomBox(payload);
         closeCategoryDialog();
@@ -1886,6 +2062,10 @@
           {
             label: (wcfg.style === 'bars' ? '✓ ' : '') + '细腻对称细柱',
             onClick: () => api.updateConfig({ audioWave: { style: 'bars' } }),
+          },
+          {
+            label: (wcfg.style === 'aurora' ? '✓ ' : '') + '极光微粒',
+            onClick: () => api.updateConfig({ audioWave: { style: 'aurora' } }),
           },
           { divider: true },
           {
@@ -1967,19 +2147,19 @@
 
     chestCarouselCtrl = ChestCarousel.create({
       stageEl: chestStage,
-      burstEl: chestBurst,
-      trayWrapEl: chestTrayWrap,
-      viewportEl: chestViewport,
-      trackEl: chestTrack,
-      prevBtn: chestPrevBtn,
-      nextBtn: chestNextBtn,
-      pagerEl: chestPager,
-      dotsEl: chestDots,
-      hintEl: chestHint,
+      ringEl: chestRing,
+      wheelEl: chestWheel,
+      wheelPointerEl: chestWheelPointer,
+      wheelNodesEl: chestWheelNodes,
+      wheelHubEl: chestWheelHub,
+      hubTitleEl: chestHubTitle,
+      hubSubEl: chestHubSub,
       categorySvgs: CATEGORY_SVGS,
       fallbackIcon: FALLBACK_ITEM_SVG,
       escapeHtml,
       motion: Shelves.motion,
+      bindItemDrag,
+      bindCategoryDrop,
       getScan: () => state.scan,
       getConfig: () => state.config,
       onOpenItem: (item) => openItemAction(item),
@@ -2028,6 +2208,24 @@
       },
       onExpandBox: (boxId, rect) => openBoxWithDiffusionAnimation(boxId, rect),
       onNewBox: () => openCategoryDialog(null),
+      onSpotlight: () => openSpotlight(),
+      onRefresh: async () => {
+        const res = await window.glassAPI.refreshDesktop();
+        state.hasSystemWallpaper = res.hasSystemWallpaper;
+        clearPreblurredWallpaper();
+        applyConfig(state.config);
+        state.scan = res.scan;
+        chestCarouselCtrl?.refresh();
+        showToast(`已刷新 · 共 ${state.scan.totalItems} 个桌面项目`);
+      },
+      onRecycleCleaner: () => recycleModalCtrl?.open(),
+      onOpenSettings: () => openSettings(),
+      onSwitchDefaultMode: async () => {
+        const next = await api.updateConfig({ organizeMode: 'default' });
+        applyConfig(next);
+        renderBoxes();
+        showToast('已切回默认桌面分类框模式');
+      },
       onStateChange: (isOpen) => {
         api.notifyChestState?.(isOpen);
         syncSurface();
@@ -2073,6 +2271,7 @@
     bindEvents();
     setupTransparentClickThrough();
 
+    window.addEventListener('showcase-changed',syncSurface);
     const data = await window.glassAPI.getInitialData();
     origins = data.origins;
     verify = data.verifying;
@@ -2085,19 +2284,44 @@
       audioWaveCtrl?.pushFrame(frame);
     });
     api.onMediaState((st) => {
+      Liquid.playing(st?.status === 'Playing');
       lyricsWheelCtrl?.setMediaState(st);
+      updateBridgeStatusUI(st);
     });
     api.getMediaState?.().then((st) => {
-      if (st) lyricsWheelCtrl?.setMediaState(st);
+      if (st) {
+        Liquid.playing(st.status === 'Playing');
+        lyricsWheelCtrl?.setMediaState(st);
+        updateBridgeStatusUI(st);
+      }
     });
 
     api.onDesktopUpdated(scan => {
       const seen = new Set(state.scan.allItems.map(it => it.id));
       const added = new Set(scan.allItems.filter(it => !seen.has(it.id)).map(it => it.id));
+      if (draggingItemPayload) finishItemDrag();
+      if (pendingArrival) {
+        added.add(pendingArrival.id);
+        const index = scan.boxes.findIndex(b => b.id === pendingArrival.to);
+        if (index >= 0 && !state.activeBoxId && getOrganizeMode() !== 'dock-chest') {
+          const layout = getOrganizeMode() === 'edge-peek' ? Shelves.edgeLayout : Shelves.layout;
+          page = Math.floor(index / layout(scan.boxes,state.config,0).capacity);
+        }
+      }
       finishIntro?.();
       finishReveal?.();
       state.scan = scan;
       renderBoxes(added);
+      if (pendingArrival && !state.activeBoxId) {
+        const dest = Array.from(boxesContainer.children).find(b=>b.dataset.boxId===pendingArrival.to);
+        if(dest?.classList.contains('edge-box')){
+          dest.classList.add('is-edge-open');
+          syncSurface();
+          retractAllEdgeBoxes(1200);
+        }
+        const itemIndex=scan.boxes.find(b=>b.id===pendingArrival.to)?.items.findIndex(i=>i.id===pendingArrival.id);
+        dest?.querySelectorAll('.shelf-item')[itemIndex]?.scrollIntoView({block:'nearest'});
+      }
       if (state.activeBoxId) {
         const box = scan.boxes.find(b => b.id === state.activeBoxId);
         if (box) populateExpandedModal(box);
@@ -2112,7 +2336,7 @@
       if (modeChanged && (cfg.organizeMode || 'default') !== 'dock-chest') {
         chestCarouselCtrl?.close({ instant: true });
       }
-      if (modeChanged || cfg.layoutMode !== old.layoutMode || cfg.dock.visible !== old.dock.visible ||
+      if (modeChanged || cfg.layoutDisplayId !== old.layoutDisplayId || cfg.layoutMode !== old.layoutMode || cfg.dock.visible !== old.dock.visible ||
           cfg.dock.iconSize !== old.dock.iconSize || cfg.singleClickOpen !== old.singleClickOpen) {
         renderBoxes(new Set(), { animateEdgeTuck: modeChanged && cfg.organizeMode === 'edge-peek' });
       }
@@ -2120,6 +2344,7 @@
       syncSurface();
     });
     api.onCommand(cmd => {
+      if (cmd.type === 'music-idle') Liquid.idle(cmd.idle);
       if (cmd.type === 'enter') {
         entered = true;
         document.body.classList.remove('waiting');
@@ -2161,7 +2386,13 @@
       if (cmd.type === 'replay') replay();
     });
     await Promise.race([
-      Promise.allSettled(Array.from(boxesContainer.querySelectorAll('img'), img => img.decode())),
+      // Share the existing 800 ms deadline. Decode the actual blurred surface
+      // alongside icons so its first upload doesn't interrupt the gathering arc.
+      Promise.allSettled([
+        ...(getOrganizeMode() === 'default' && (state.config.playIntroOnLaunch !== false || verify)
+          ? [wallpaperReady] : []),
+        ...Array.from(boxesContainer.querySelectorAll('img'), img => img.decode()),
+      ]),
       new Promise(resolve => setTimeout(resolve, 800))
     ]);
     setInterval(() => api.heartbeat(), 2000);

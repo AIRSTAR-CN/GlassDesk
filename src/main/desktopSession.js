@@ -75,7 +75,7 @@ function watchWindow(win, nativeHost = null) {
         try {
           phys = screen.dipToScreenRect(win, dipBounds);
         } catch {
-          const scale = screen.getPrimaryDisplay().scaleFactor || 1;
+          const scale = screen.getDisplayMatching(dipBounds).scaleFactor || 1;
           phys = {
             x: Math.round(dipBounds.x * scale),
             y: Math.round(dipBounds.y * scale),
@@ -132,7 +132,7 @@ function watchWindow(win, nativeHost = null) {
       try {
         phys = screen.dipToScreenRect(win, dipBounds);
       } catch {
-        const scale = screen.getPrimaryDisplay().scaleFactor || 1;
+        const scale = screen.getDisplayMatching(dipBounds).scaleFactor || 1;
         phys = {
           x: Math.round(dipBounds.x * scale),
           y: Math.round(dipBounds.y * scale),

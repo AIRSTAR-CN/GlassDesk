@@ -108,6 +108,7 @@ internal static class GlassDeskHost
                             long hwndVal;
                             if (long.TryParse(cmd.Substring(5).Trim(), out hwndVal))
                             {
+                                System.Threading.Interlocked.Exchange(ref TaskbarSync.DesktopWidget, hwndVal);
                                 DesktopSession.StartEmbedded(parentPid, hwndVal, payload => EmitPrefixed("DS", payload));
                             }
                         }

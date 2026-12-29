@@ -1,0 +1,59 @@
+
+/* The narrow rim samples the same cached wallpaper at a slightly larger scale. */
+.liquid .glass-box .sample::after {
+  content:'';position:absolute;inset:38px;border-radius:24px;padding:7px;
+  background-image:inherit;background-repeat:no-repeat;
+  background-size:calc(100vw * 1.06) calc(100vh * 1.06);
+  background-position:calc((var(--sample-x) - 38px)*1.06 - 8px) calc((var(--sample-y) - 38px)*1.06 - 8px);
+  mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);
+  mask-composite:exclude;filter:saturate(1.18) brightness(1.09);pointer-events:none
+}
+.liquid .glass-box:hover::after {
+  background:radial-gradient(180px circle at var(--mx) var(--my),#ffffff40,transparent 80%);
+  box-shadow:inset 0 1px 1px #fff9,inset 0 -1px 4px #c6eaff55;
+}
+.liquid .glass-box:hover::before {
+  border:1.5px solid transparent;
+  background-image:var(--frost-grain),radial-gradient(ellipse at 8% 0%,color-mix(in srgb,var(--tint) 14%,transparent),transparent 65%),
+    linear-gradient(135deg,var(--foil),#ffffff07),radial-gradient(150px at var(--mx) var(--my),#ffffffed,transparent 85%);
+  background-clip:padding-box,padding-box,padding-box,border-box;
+}
+.liquid .glass-box.dragging { transition:box-shadow .2s;transform:perspective(950px) rotateX(var(--rx,0deg)) rotateY(var(--ry,0deg)) scale(1.018) }
+.water-ring{position:absolute;pointer-events:none;z-index:25;border-radius:100%;width:198px;height:198px;margin:-99px;box-shadow:inset 0 0 18px #ffffff66;border:1px solid #ffffffa6;background:radial-gradient(transparent 40%,#fff3)}
+.glass-box[data-tone=light]{--text-primary:#142338;--text-secondary:#24384f;--text-muted:#354961;--text-shadow:0 1px 3px #ffffff85}
+.glass-box[data-tone=dark]{--text-primary:#f7fbff;--text-secondary:#ecf5ff;--text-muted:#dfeaff;--text-shadow:0 1px 4px #00122c99}
+.album-light .lw-line.is-active{--sung-color:var(--album-accent)}
+.album-light .lw-disc-wrap{box-shadow:0 8px 28px #03132938,0 0 35px color-mix(in srgb,var(--album-core) 55%,transparent),inset 0 1px #fffa}
+.album-light .lw-arc-svg{filter:drop-shadow(0 0 5px var(--album-core))}
+.lw-disc-img.retiring{z-index:1;pointer-events:none}
+.lw-line.is-active .lw-line-main:has(.sung){text-shadow:none;filter:drop-shadow(0 1px 1.4px rgba(8,18,38,.58))}
+.lw-line.is-active .lw-line-main .sung{color:transparent;-webkit-text-stroke:0;
+  background:linear-gradient(90deg,var(--sung-color) var(--sung),color-mix(in srgb,var(--lyric-color) 96%,white) var(--sung));
+  background-clip:text;-webkit-background-clip:text;text-shadow:none;filter:none;
+  --sung-color:color-mix(in srgb,var(--lyric-color) 65%,white)}
+.album-light .lw-line.is-active .lw-line-main .sung{--sung-color:var(--album-accent)}
+.words-on .lw-line.is-active:has(.sung) {
+  background: transparent;
+}
+.lw-line.is-active .lw-line-main .sung[style*="100%"]{filter:none}
+body:not(.modal-open) #boxes-container{transition:opacity .32s ease}
+body.music-showcase:not(.modal-open) #boxes-container{opacity:0;pointer-events:none;transition:opacity 1s ease}
+body.music-showcase:not(.modal-open) .lyrics-wheel-widget{filter:drop-shadow(0 0 22px var(--album-core,#9fdcff4d))}
+body.music-showcase:not(.modal-open) .audio-wave-widget{filter:drop-shadow(0 0 12px var(--album-core,#9fdcff44))}
+@media (prefers-reduced-motion:reduce){body:not(.modal-open) #boxes-container{transition:none!important}}
+
+
+#album-aura{
+  position:absolute;inset:6% 9% 9%;pointer-events:none;z-index:0;opacity:0;
+  background:radial-gradient(ellipse 46% 55% at 53% 46%,rgba(12,24,49,.43),transparent),
+    radial-gradient(ellipse 43% 46% at 57% 48%,var(--album-core,#5399ed66),transparent),
+    radial-gradient(ellipse 35% 30% at 42% 68%,#91d8ff40,transparent);
+  transition:opacity .55s;
+}
+.music-showcase:not(.modal-open) #album-aura{opacity:1}
+.music-showcase:not(.modal-open) #boxes-container *{pointer-events:none!important}
+@media(prefers-reduced-motion:no-preference){
+  .music-showcase:not(.modal-open) #album-aura{animation:album-breathe 8s ease-in-out infinite alternate}
+  @keyframes album-breathe{from{opacity:.62}to{opacity:1}}
+}
+

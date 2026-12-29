@@ -55,8 +55,8 @@ const Shelves = (() => {
   function place(el, x, y) {
     el.style.left = px(x);
     el.style.top = px(y);
-    el.style.setProperty('--sample-x', px(-x - 38));
-    el.style.setProperty('--sample-y', px(-y - 38));
+    el.style.setProperty('--sample-x', px(38 - x));
+    el.style.setProperty('--sample-y', px(38 - y));
   }
 
   function drag(el, hooks) {
@@ -66,6 +66,7 @@ const Shelves = (() => {
       const x = el.offsetLeft, y = el.offsetTop;
       const w = innerWidth - el.offsetWidth, h = innerHeight - el.offsetHeight;
       let moving = false;
+      let lastX=e.clientX,lastY=e.clientY;
       const move = p => {
         const dx = p.clientX - e.clientX, dy = p.clientY - e.clientY;
         if (!moving && Math.hypot(dx, dy) < 5) return;
@@ -74,6 +75,11 @@ const Shelves = (() => {
           el.setPointerCapture(id);
           el.classList.add('dragging');
           hooks.start();
+        }
+        if(Liquid.movement()){
+          el.style.setProperty('--rx',clamp((lastY-p.clientY)*.18,-5,5)+'deg');
+          el.style.setProperty('--ry',clamp((p.clientX-lastX)*.18,-6,6)+'deg');
+          lastX=p.clientX;lastY=p.clientY;
         }
         place(el, clamp(x + dx, 6, w - 6), clamp(y + dy, 6, h - 6));
       };
@@ -84,9 +90,12 @@ const Shelves = (() => {
         window.removeEventListener('blur', end);
         if (!moving) return;
         el.classList.remove('dragging');
+        el.style.removeProperty('--rx');
+        el.style.removeProperty('--ry');
         el.dataset.moved = 'true';
         setTimeout(() => delete el.dataset.moved, 0);
         if (p.type !== 'pointerup') place(el, x, y);
+        Liquid.contrast(el);
         hooks.end({ u: el.offsetLeft / Math.max(1, w), v: el.offsetTop / Math.max(1, h) });
       };
       window.addEventListener('pointermove', move);
@@ -322,7 +331,7 @@ const Shelves = (() => {
    * Embeds all category boxes cleanly along the left & right screen edges
    * with zero overlap so only a slim labeled frosted tab peeks out until hovered.
    */
-  function edgeLayout(boxes, cfg) {
+  function edgeLayout(boxes, cfg, requestedPage = 0) {
     const w = innerWidth, h = innerHeight;
     const topEdge = Math.round(clamp(h * 0.036, 18, 42));
     const gap = Math.round(clamp(h * 0.016, 10, 18));
@@ -333,8 +342,12 @@ const Shelves = (() => {
     const header = h < 720 ? 44 : 50;
     const cell = Math.round(clamp((width - 22) / cols * 1.02, 62, 80));
 
-    const maxBoxes = Math.min(boxes.length, 10);
-    const visible = boxes.slice(0, maxBoxes);
+    // Reserve one full icon row and the header even on short or scaled screens.
+    const perSide = clamp(Math.floor((room + gap) / (header + 14 + cell + gap)), 1, 5);
+    const capacity = 2 * perSide;
+    const pages = Math.max(1, Math.ceil(boxes.length / capacity));
+    const page = clamp(requestedPage, 0, pages - 1);
+    const visible = boxes.slice(page * capacity, (page + 1) * capacity);
     const leftCount = visible.length === 1 ? 1 : Math.ceil(visible.length / 2);
     const result = [];
 
@@ -387,7 +400,7 @@ const Shelves = (() => {
       });
     });
 
-    return { result, page: 0, pages: 1, capacity: maxBoxes };
+    return { result, page, pages, capacity };
   }
 
   return { layout, edgeLayout, place, drag, gather, revealFromEdges, motion };

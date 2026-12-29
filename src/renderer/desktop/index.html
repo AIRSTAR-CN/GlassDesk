@@ -2,16 +2,18 @@
 <html lang="zh-CN" data-theme="light-frost">
 <head>
   <meta charset="UTF-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self' glass-asset: data:; style-src 'self' 'unsafe-inline'; img-src 'self' glass-asset: data:;" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' glass-asset: data:; style-src 'self' 'unsafe-inline'; img-src 'self' glass-asset: data: blob:;" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>GlassDesk 磨砂桌面管理</title>
   <link rel="stylesheet" href="../shared/glass-theme.css" />
   <link rel="stylesheet" href="./desktop.css" />
+  <link rel="stylesheet" href="./liquid.css" />
 </head>
 <body class="waiting">
   <div id="wallpaper-layer" class="wallpaper-layer"></div>
   <!-- Main Workspace Container for Frosted Glass Boxes -->
   <main id="desktop-stage" class="desktop-stage">
+    <div id="album-aura" aria-hidden="true"></div>
     <div id="boxes-container" class="boxes-container"></div>
 
     <!-- Counter-Clockwise Semicircle Frosted-Glass Lyrics Turntable (NetEase & GSMTC) -->
@@ -74,7 +76,7 @@
     <section id="audio-wave-widget" class="audio-wave-widget interactive-surface" aria-label="桌面音乐声波">
       <canvas id="audio-wave-canvas"></canvas>
       <div class="wave-hover-controls">
-        <button id="wave-style-btn" class="wave-pill-btn" title="点击切换：流体+细柱 / 流体声波 / 细腻细柱">流体+细柱</button>
+        <button id="wave-style-btn" class="wave-pill-btn" title="切换流体、细柱与极光微粒">流体+细柱</button>
       </div>
     </section>
   </main>
@@ -85,23 +87,21 @@
     <div id="glass-backdrop-tint" class="glass-backdrop-tint"></div>
   </div>
 
-  <!-- Dock Chest-Open ("吐出来") 3-Card Horizontal Shelf Carousel Stage (Full-Hide Mode) -->
+  <!-- Dock Chest 3x3 Cube Grid (8 Outer Boxes + Center Radial Turntable, Full-Hide Mode) -->
   <div id="chest-stage" class="chest-stage hidden" aria-label="文件管理集" role="region">
-    <div id="chest-burst" class="chest-burst" aria-hidden="true"></div>
-    <div id="chest-tray-wrap" class="chest-tray-wrap">
-      <button id="chest-prev-btn" class="chest-nav-btn chest-nav-prev interactive-surface" title="向左滑动查看更多分类" aria-label="向左滑动">
-        <svg viewBox="0 0 20 20" fill="none"><path d="M12.5 5 7.5 10l5 5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    <div id="chest-ring" class="chest-ring"></div>
+    <div id="chest-wheel" class="chest-wheel interactive-surface" role="toolbar" aria-label="快捷功能转盘">
+      <svg class="chest-wheel-svg" viewBox="0 0 248 248" fill="none" aria-hidden="true">
+        <circle cx="124" cy="124" r="118" stroke="currentColor" stroke-opacity="0.22" stroke-width="1"/>
+        <circle cx="124" cy="124" r="84" stroke="currentColor" stroke-opacity="0.16" stroke-width="1" stroke-dasharray="3 5"/>
+        <circle cx="124" cy="124" r="48" stroke="currentColor" stroke-opacity="0.24" stroke-width="1"/>
+      </svg>
+      <div id="chest-wheel-pointer" class="chest-wheel-pointer" aria-hidden="true"></div>
+      <div id="chest-wheel-nodes" class="chest-wheel-nodes"></div>
+      <button id="chest-wheel-hub" type="button" class="chest-wheel-hub" title="点击按原路径收起全部文件分类框">
+        <span id="chest-hub-title" class="chest-hub-title">文件集</span>
+        <span id="chest-hub-sub" class="chest-hub-sub">点击空白收起</span>
       </button>
-      <div id="chest-viewport" class="chest-viewport">
-        <div id="chest-track" class="chest-track"></div>
-      </div>
-      <button id="chest-next-btn" class="chest-nav-btn chest-nav-next interactive-surface" title="向右滑动查看更多分类" aria-label="向右滑动">
-        <svg viewBox="0 0 20 20" fill="none"><path d="M7.5 5 12.5 10l-5 5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-      </button>
-    </div>
-    <div id="chest-pager" class="chest-pager interactive-surface">
-      <div id="chest-dots" class="chest-dots"></div>
-      <span id="chest-hint" class="chest-hint">滑轮 / 拖拽左右切换 · 点击空白处收起</span>
     </div>
   </div>
 
@@ -345,6 +345,17 @@
         </div>
 
         <div class="setting-section">
+          <h4>玻璃与交互</h4>
+          <div class="toggle-list">
+            <label class="toggle-row"><span>流动高光、边缘折射与点击波纹</span><input type="checkbox" data-feature="liquidGlass"></label>
+            <label class="toggle-row"><span>分类框文字随壁纸明暗调整</span><input type="checkbox" data-feature="adaptiveText"></label>
+            <label class="toggle-row"><span>Dock 悬停及长按显示实时窗口预览</span><input type="checkbox" data-feature="livePreviews"></label>
+            <label class="toggle-row"><span>拖至屏幕右边缘中部呼出文件中转站</span><input type="checkbox" data-feature="shelfEnabled"></label>
+          </div>
+          <div class="setting-inline-actions"><button id="open-shelf" class="glass-action-btn">打开文件中转站</button></div>
+          <p class="setting-desc">暂存路径，不改变文件位置。也可以右键文件或从系统托盘打开。</p>
+        </div>
+        <div class="setting-section">
           <h4>苹果风格 Dock 栏</h4>
           <div class="two-col">
             <label class="slider-field">
@@ -385,6 +396,15 @@
         </div>
 
         <div class="setting-section">
+          <h4>音乐沉浸</h4>
+          <div class="toggle-list">
+            <label class="toggle-row"><span>使用封面配色点亮歌词和声波</span><input type="checkbox" data-feature="albumColors"></label>
+            <label class="toggle-row"><span>逐字高亮歌词</span><input type="checkbox" data-feature="karaoke"></label>
+            <label class="toggle-row"><span>播放中空闲 60 秒后进入音乐展示</span><input type="checkbox" data-feature="musicIdle"></label>
+          </div>
+          <p class="setting-desc">普通行歌词按行内时间估算进度。移动鼠标或按键即可退出展示。</p>
+        </div>
+        <div class="setting-section">
           <h4>桌面音乐声波（随系统声音实时起伏）</h4>
           <div class="toggle-list" style="margin-top: 0; margin-bottom: 10px;">
             <label class="toggle-row">
@@ -396,6 +416,7 @@
             <button data-val="hybrid" class="seg-btn">流体 + 细柱融合</button>
             <button data-val="fluid" class="seg-btn">对称流体声波</button>
             <button data-val="bars" class="seg-btn">细腻对称细柱</button>
+            <button data-val="aurora" class="seg-btn">极光微粒</button>
           </div>
           <div class="segmented-row" id="setting-wave-frame" style="margin-top: 8px;">
             <button data-val="frameless" class="seg-btn">纯净无框悬浮</button>
@@ -442,6 +463,23 @@
           </div>
           <div class="setting-inline-actions" style="margin-top: 10px;">
             <button id="btn-lyrics-reset-pos" class="glass-action-btn">重置歌词转盘位置</button>
+          </div>
+          <div class="bridge-box">
+            <div class="bridge-header">
+              <span class="bridge-title">网易云毫秒级精确同步（本地桥接 · 零内存注入）</span>
+              <span id="netease-bridge-status" class="bridge-pill">未连接</span>
+            </div>
+            <label class="toggle-row" style="margin-top: 6px;">
+              <span>自动连接网易云本地调试端口（19222），并从 Dock 启动时自动附带</span>
+              <input id="chk-lyrics-bridge" type="checkbox" checked />
+            </label>
+            <p class="setting-desc" style="margin-top: 4px;">
+              直接监听网易云原生解码进度与精确歌曲 ID，无视网络波动卡顿、拖动进度条与最小化到托盘；浏览器挂着暂停的抖音也不会抢占歌词。
+            </p>
+            <div class="setting-inline-actions" style="margin-top: 8px;">
+              <button id="btn-enable-netease-bridge" class="glass-action-btn">一键重启网易云并开启精确同步</button>
+              <button id="btn-restore-netease-shortcuts" class="glass-action-btn">还原快捷方式</button>
+            </div>
           </div>
         </div>
 
@@ -566,6 +604,7 @@
   <!-- Toast Feedback -->
   <div id="toast" class="toast hidden"></div>
 
+  <script src="./liquid.js"></script>
   <script src="./shelves.js"></script>
   <script src="./audioWave.js"></script>
   <script src="./lyricsWheel.js"></script>

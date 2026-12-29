@@ -9,6 +9,7 @@ contextBridge.exposeInMainWorld('dockAPI', {
     } catch {}
     return file?.path || '';
   },
+  previews: tiles => ipcRenderer.invoke('preview:set',tiles).catch(()=>0),
   getDockData: () => ipcRenderer.invoke('dock:get-data'),
   launchItem: (itemPath) => ipcRenderer.invoke('shell:open-item', itemPath),
   revealItem: (itemPath) => ipcRenderer.invoke('shell:reveal-item', itemPath),

@@ -180,10 +180,72 @@
     }, duration));
   }
 
-  function openWindowPicker(el, item) {
+  picker.addEventListener('animationend',e=>{
+    if(e.target===picker && currentPicker && !picker.hidden){
+      clearTimeout(previewTimer);
+      syncPreviews();
+    }
+  });
+  const windowOrder = new Map();
+  let hoverTimer, leaveTimer, previewTimer, previewTicket=0, currentPicker, hoverEl;
+  function syncPreviews() {
+    if(!currentPicker || picker.hidden || !config.livePreviews) return;
+    const ticket=++previewTicket;
+    const cards=[...picker.querySelectorAll('.window-canvas')];
+    const tiles=cards.map(card=>{
+      const r=card.getBoundingClientRect();
+      return {hwnd:Number(card.dataset.hwnd),x:r.left,y:r.top,w:r.width,h:r.height};
+    });
+    api.previews(tiles).then(mask=>{
+      if(ticket!==previewTicket)return;
+      cards.forEach((card,i)=>card.classList.toggle('live',Boolean(mask & (1<<i))));
+    });
+  }
+  function clearHover(){
+    clearTimeout(hoverTimer);
+    hoverEl=null;
+  }
+  function hoverPreview(point,overPicker) {
+    if(!config.livePreviews || !menu.hidden || vacuumActive || dragId) return clearHover();
+    if(currentPicker){
+      if(currentPicker.auto){
+        const r=currentPicker.el.getBoundingClientRect();
+        const onSource=point && point.x>=r.left-5 && point.x<=r.right+5 && point.y>=r.top-10;
+        if(overPicker||onSource) {clearTimeout(leaveTimer);leaveTimer=null;}
+        else if(!leaveTimer)leaveTimer=setTimeout(closePicker,300);
+      }
+      return;
+    }
+    const el=point && document.elementFromPoint(point.x,point.y)?.closest('.dock-item');
+    if(hoverEl===el)return;
+    clearHover();
+    if(!el || !nodes.find(n=>n.el===el)?.item.windows?.length)return;
+    hoverEl=el;
+    hoverTimer=setTimeout(()=>{
+      const item=nodes.find(n=>n.el===el)?.item;
+      if(item?.windows?.length && !dragId && menu.hidden && !el.classList.contains('is-holding')){
+        openWindowPicker(el,item,true);
+      }
+    },640);
+  }
+
+  function openWindowPicker(el, item, auto=false, pageNo=0) {
     if (!item.windows || !item.windows.length) return;
+    if(currentPicker)closePicker();
+    clearHover();
+    currentPicker={el,item,auto,pageNo};
     closeMenu();
     picker.replaceChildren();
+    const live=!!config.livePreviews;
+    picker.classList.toggle('preview-grid',live);
+    const order=windowOrder.get(item.id)||[];
+    const rank=w=>order.includes(w.hwnd)?order.indexOf(w.hwnd):Infinity;
+    const sorted=[...item.windows].sort((a,b)=>rank(a)-rank(b));
+    const perPage=Math.max(1,Math.min(4,Math.floor((innerWidth-52)/192)));
+    let dragged=null;
+    const pages=Math.ceil(sorted.length/perPage);
+    const shown=live?sorted.slice(pageNo*perPage,(pageNo+1)*perPage):sorted;
+    picker.style.width=live?Math.min(innerWidth-24,Math.max(246,shown.length*194+18))+'px':'';
 
     const header = document.createElement('div');
     header.className = 'picker-header';
@@ -194,11 +256,31 @@
     sub.className = 'picker-sub';
     sub.textContent = `${item.windows.length} 个窗口`;
     header.append(title, sub);
+    if(live && pages>1) {
+      for(const delta of [-1,1]) {
+        const nav=document.createElement('button');
+        nav.textContent=delta===1?'›':'‹';
+        nav.title=delta===1?'下一页':'上一页';
+        nav.onclick=e=>{e.stopPropagation();openWindowPicker(el,item,false,(pageNo+delta+pages)%pages);};
+        nav.ondragover=e=>{if(dragged)e.preventDefault();};
+        nav.ondrop=e=>{
+          if(!dragged)return;
+          e.preventDefault();e.stopPropagation();
+          const dest=(pageNo+delta+pages)%pages;
+          const ids=sorted.map(win=>win.hwnd);
+          ids.splice(dest*perPage,0,ids.splice(ids.indexOf(dragged),1)[0]);
+          windowOrder.set(item.id,ids);
+          openWindowPicker(el,item,false,dest);
+        };
+        header.append(nav);
+      }
+      sub.textContent=(pageNo+1)+' / '+pages;
+    }
 
     const rows = document.createElement('div');
     rows.className = 'picker-rows';
 
-    for (const w of item.windows) {
+    for (const w of shown) {
       const row = document.createElement('div');
       row.className = 'picker-win-row';
       row.setAttribute('role', 'button');
@@ -212,6 +294,34 @@
       lbl.textContent = w.title || item.name;
       lbl.title = w.title || item.name;
 
+      if(live){
+        const canvas=document.createElement('div');
+        canvas.className='window-canvas';
+        canvas.dataset.hwnd=w.hwnd;
+        canvas.textContent=w.isMinimized?'已最小化':'窗口预览';
+        row.append(canvas);
+        row.draggable=sorted.length>1;
+        row.ondragstart=e=>{
+          dragged=w.hwnd;
+          currentPicker.auto=false;
+          e.dataTransfer.effectAllowed='move';
+          e.dataTransfer.setData('text/plain',String(w.hwnd));
+          row.classList.add('sorting');
+        };
+        row.ondragover=e=>{if(dragged){e.preventDefault();row.classList.add('target');}};
+        row.ondragleave=()=>row.classList.remove('target');
+        row.ondragend=()=>{dragged=null;row.classList.remove('sorting');};
+        row.ondrop=e=>{
+          if(!dragged)return;
+          e.preventDefault();e.stopPropagation();
+          const ids=sorted.map(win=>win.hwnd);
+          const from=ids.indexOf(dragged),to=ids.indexOf(w.hwnd);
+          ids.splice(to,0,ids.splice(from,1)[0]);
+          if(windowOrder.size>100)windowOrder.delete(windowOrder.keys().next().value);
+          windowOrder.set(item.id,ids);
+          openWindowPicker(el,item,false,pageNo);
+        };
+      }
       row.append(dot, lbl);
 
       if (w.isActive || w.isMinimized) {
@@ -282,6 +392,7 @@
     const top = clamp(r.top - ph - 14, 8, innerHeight - ph - 10);
     picker.style.left = left + 'px';
     picker.style.top = top + 'px';
+    if(live)previewTimer=setTimeout(syncPreviews,230);
 
     clearTimeout(hideTimer);
     hideTimer = null;
@@ -291,7 +402,13 @@
   }
 
   function closePicker() {
+    clearHover();
+    clearTimeout(leaveTimer);leaveTimer=null;
+    clearTimeout(previewTimer);
+    currentPicker=null;
     if (picker.hidden) return;
+    previewTicket++;
+    api.previews([]);
     picker.hidden = true;
     track(mouse);
   }
@@ -340,6 +457,7 @@
 
     el.addEventListener('pointerdown', e => {
       if (e.button !== 0 || (item.open && !item.isRecycleBin)) return;
+      clearHover();
       const curItem = nodes.find(n => n.el === el)?.item || item;
       if (!curItem.windows || curItem.windows.length === 0) return;
       didLongPress = false;
@@ -495,6 +613,7 @@
   }
 
   function render() {
+    closePicker();
     const dock = config.dock;
     const width = innerWidth - 44;
     const desired = clamp(Number(dock.iconSize) || 52, 32, 72);
@@ -754,8 +873,12 @@
     let overPicker = false;
     if (!picker.hidden) {
       const r = picker.getBoundingClientRect();
-      overPicker = x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+      const bridge = currentPicker?.el.getBoundingClientRect();
+      const onBridge = bridge && Math.abs(x-(bridge.left+bridge.width/2)) < bridge.width/2+8 &&
+        y >= r.bottom && y <= bridge.top+8;
+      overPicker = onBridge || (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom);
     }
+    hoverPreview(point,overPicker);
     const popupOpen = !menu.hidden || !picker.hidden || vacuumActive;
     if (!autoHide || sensor || overTray || overIcon || popupOpen) {
       clearTimeout(hideTimer);
@@ -845,6 +968,7 @@
   function applyConfig(cfg, rebuild = false) {
     const old = config?.dock;
     const oldMode = config?.organizeMode || 'default';
+    if(config && config.livePreviews!==cfg.livePreviews)closePicker();
     config = cfg;
     const nextMode = cfg?.organizeMode || 'default';
     if (nextMode !== 'dock-chest') chestOpenActive = false;
@@ -897,6 +1021,11 @@
       for (const node of nodes) {
         const fresh = byId.get(node.item.id);
         if (fresh) node.item = fresh;
+      }
+      if(currentPicker){
+        const fresh=byId.get(currentPicker.item.id);
+        const signature=it=>it?.windows?.map(w=>w.hwnd).join(',');
+        if(signature(fresh)!==signature(currentPicker.item))closePicker();
       }
       syncRunning();
       reportAllRestingRects();

@@ -716,7 +716,9 @@ internal static class TaskbarSync
         public string hiconPath;
     }
 
-    private static bool IsMaximizedOrFullscreenOnPrimary(IntPtr hwnd)
+    internal static long DesktopWidget;
+
+    private static bool IsMaximizedOrFullscreenOnDesktop(IntPtr hwnd)
     {
         try
         {
@@ -724,8 +726,10 @@ internal static class TaskbarSync
             if (mon == IntPtr.Zero) return false;
             var mi = new MONITORINFO { cbSize = Marshal.SizeOf(typeof(MONITORINFO)) };
             if (!GetMonitorInfo(mon, ref mi)) return false;
-            // Only hide the primary-monitor Dock when a window is maximized/fullscreen on the primary monitor
-            if ((mi.dwFlags & 1) == 0) return false;
+            // Track the actual desktop HWND even after a DPI change or hot unplug.
+            IntPtr widget = new IntPtr(Interlocked.Read(ref DesktopWidget));
+            IntPtr desktopMonitor = widget == IntPtr.Zero ? IntPtr.Zero : MonitorFromWindow(widget, 2);
+            if (desktopMonitor != IntPtr.Zero ? mon != desktopMonitor : (mi.dwFlags & 1) == 0) return false;
             if (IsZoomed(hwnd)) return true;
             RECT r;
             if (GetWindowRect(hwnd, out r))
@@ -1145,7 +1149,7 @@ internal static class TaskbarSync
 
             long hv = hwnd.ToInt64();
             bool iconic = IsIconic(hwnd);
-            bool maximized = !iconic && IsMaximizedOrFullscreenOnPrimary(hwnd);
+            bool maximized = !iconic && IsMaximizedOrFullscreenOnDesktop(hwnd);
             if (suppressTransitions) EnsureTransitionSuppressed(hwnd);
             if (!iconic)
             {

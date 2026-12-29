@@ -18,12 +18,13 @@ const { spawn } = require('child_process');
 
 const { ConfigStore } = require('./configStore');
 const { IconService } = require('./iconService');
-const { DesktopScanner } = require('./desktopScanner');
+const { DesktopScanner, categoryMovePatch } = require('./desktopScanner');
 const { AudioService } = require('./audioService');
 const { MediaService } = require('./mediaService');
-const { TaskbarService, readWindowsTaskbarPinnedApps } = require('./taskbarService');
+const { pinIndex, TaskbarService, readWindowsTaskbarPinnedApps } = require('./taskbarService');
 const { TrashCleanerService } = require('./trashCleanerService');
 const { NativeHost } = require('./nativeHost');
+const { isNetEaseItem, launchNetEaseWithBridge, patchNetEaseShortcuts, BRIDGE_PORT } = require('./neteaseBridge');
 const { buildDefaultDockItems, getRunningProcessNames } = require('./dockApps');
 
 const PROJECT_ROOT = path.resolve(__dirname, '..', '..');
@@ -96,6 +97,7 @@ let fxWarmupRan = false;
 let preShowHideTimer = null;
 let rebuildTray = () => {};
 let loweringTimer;
+let chestBoundsRestoreTimer = null;
 function lowerWhenIdle() {
   clearTimeout(loweringTimer);
   if (mode !== 'dialog' && mode !== 'chest' && desktopWindow && !desktopWindow.isDestroyed() && desktopWindow.isVisible()) {
@@ -118,6 +120,7 @@ protocol.registerSchemesAsPrivileged([
       standard: true,
       secure: true,
       supportFetchAPI: true,
+      corsEnabled: true,
     },
   },
 ]);
@@ -131,6 +134,7 @@ let mediaService = null;
 let taskbarService = null;
 let trashCleanerService = null;
 let desktopWindow = null;
+let extras;
 let dockWindow = null;
 let fxWindow = null;
 let tray = null;
@@ -201,7 +205,7 @@ function registerAssetProtocol() {
         if (coverPath && fs.existsSync(coverPath)) {
           const buf = fs.readFileSync(coverPath);
           return new Response(buf, {
-            headers: { 'content-type': getMimeType(coverPath), 'cache-control': 'public, max-age=3600' },
+            headers: { 'access-control-allow-origin': 'null', 'content-type': getMimeType(coverPath), 'cache-control': 'public, max-age=3600' },
           });
         }
         return new Response(null, { status: 404 });
@@ -229,7 +233,7 @@ function registerAssetProtocol() {
         if (wpPath) {
           const buf = fs.readFileSync(wpPath);
           return new Response(buf, {
-            headers: { 'content-type': getMimeType(wpPath), 'cache-control': 'no-cache' },
+            headers: { 'access-control-allow-origin': 'null', 'content-type': getMimeType(wpPath), 'cache-control': 'no-cache' },
           });
         }
         return new Response(null, { status: 404 });
@@ -250,13 +254,66 @@ function createTrayIcon() {
   return nativeImage.createEmpty();
 }
 
+let preferredDisplayId = null;
+function deskDisplay() {
+  return (preferredDisplayId !== null && screen.getAllDisplays().find(d => d.id === preferredDisplayId))
+    || screen.getPrimaryDisplay();
+}
+
+function selectDisplay(id, startup = false) {
+  preferredDisplayId = id;
+  const display = deskDisplay();
+  if (id !== null || screen.getAllDisplays().length > 1 || configStore.get().layoutDisplayId != null) {
+    configStore.useDisplay(id, display.id, screen.getPrimaryDisplay().id);
+  }
+  if (startup) return;
+  windowSnapCache.clear();
+  preSnapCache.clear();
+  cachedDockItemRects = Object.create(null);
+  origins = [];
+  extras?.position();
+  syncWindowGeometries();
+  broadcastConfig(configStore.get());
+}
+
+function displayMenu() {
+  const displays = screen.getAllDisplays();
+  if (displays.length < 2 && preferredDisplayId === null) return [];
+  const choice = (label, id) => ({
+    label, type: 'radio', checked: preferredDisplayId === id,
+    click: () => selectDisplay(id),
+  });
+  const submenu = [
+    choice('跟随系统主屏', null),
+    ...displays.map((d, i) => choice(
+      (i + 1) + ' · ' + (d.label || '显示器') + ' (' + d.size.width + ' × ' + d.size.height + ')', d.id)),
+  ];
+  if (preferredDisplayId !== null && deskDisplay().id !== preferredDisplayId) {
+    submenu.push({ label: '所选屏幕已断开，暂用主屏', enabled: false });
+  }
+  return [{ label: 'GlassDesk 所在屏幕', submenu }];
+}
+
 function getDesktopBounds() {
-  const display = screen.getPrimaryDisplay();
+  const display = deskDisplay();
   return { ...display.workArea };
 }
 
+function getChestDesktopBounds() {
+  const b = getDesktopBounds();
+  // Keep the elevated "文件管理集" overlay strictly smaller than both display.bounds and workArea
+  // (4 DIP off right & bottom, top-left anchored so desktop widgets never shift).
+  // Prevents Wallpaper Engine's "pause when fullscreen/maximized" rules from pausing live wallpapers.
+  return {
+    x: b.x,
+    y: b.y,
+    width: Math.max(320, b.width - 4),
+    height: Math.max(240, b.height - 4),
+  };
+}
+
 function getDockBounds() {
-  const display = screen.getPrimaryDisplay();
+  const display = deskDisplay();
   const cfg = configStore.get();
   const useBottom = cfg.dock && cfg.dock.position === 'screen-bottom';
   const area = useBottom ? display.bounds : display.workArea;
@@ -417,7 +474,7 @@ function createDockWindow() {
 }
 
 function createFxWindow() {
-  const b = screen.getPrimaryDisplay().bounds;
+  const b = deskDisplay().bounds;
   fxWindow = new BrowserWindow({
     x: b.x,
     y: b.y,
@@ -502,8 +559,9 @@ function showFxOverlay(primary) {
 }
 
 function syncWindowGeometries() {
+  clearTimeout(chestBoundsRestoreTimer);
   if (desktopWindow && !desktopWindow.isDestroyed()) {
-    const b = getDesktopBounds();
+    const b = mode === 'chest' ? getChestDesktopBounds() : getDesktopBounds();
     desktopWindow.setBounds(b, false);
   }
   if (dockWindow && !dockWindow.isDestroyed()) {
@@ -511,7 +569,7 @@ function syncWindowGeometries() {
     dockWindow.setBounds(db, false);
   }
   if (fxWindow && !fxWindow.isDestroyed()) {
-    const fb = screen.getPrimaryDisplay().bounds;
+    const fb = deskDisplay().bounds;
     fxWindow.setBounds(fb, false);
   }
 }
@@ -605,9 +663,17 @@ async function resolveDockItemsWithIcons() {
 
   // Match pinned items against live Windows Taskbar app groups
   const matchedGroupKeys = new Set();
-  const pinnedWithLive = items.map((pin) => {
-    const meta = resolvePinnedTargetMeta(pin);
-    const group = taskbarGroups.find((g) => matchPinnedToTaskbarGroup(meta, g));
+  const metadata = items.map(resolvePinnedTargetMeta);
+  const pinnedWithLive = items.map((pin, index) => {
+    const meta = metadata[index];
+    const ambiguous = meta.proc && metadata.some((other, i) => i !== index &&
+      (other.proc === meta.proc || other.targetLower === meta.targetLower));
+    // A shared executable cannot identify which profile or game is open.
+    // Let those launchers open their own .lnk and keep live windows in the open group.
+    const launcher = ambiguous && /\.lnk$/i.test(pin.path);
+    const group = !launcher && taskbarGroups.find(g =>
+      (!ambiguous || !g.exePath || g.exePath.toLowerCase() === meta.targetLower) &&
+      matchPinnedToTaskbarGroup(meta, g));
     if (group) {
       matchedGroupKeys.add(group.key);
       return {
@@ -625,6 +691,7 @@ async function resolveDockItemsWithIcons() {
     }
     return {
       ...pin,
+      processName: ambiguous ? '' : pin.processName,
       isPinned: true,
       isRunning: false,
       isActive: false,
@@ -729,9 +796,13 @@ async function resolveDockItemsWithIcons() {
   return resolved;
 }
 
+let desktopScanSeq = 0;
 async function broadcastDesktopRefresh() {
+  const seq = ++desktopScanSeq;
   try {
-    cachedScanResult = await desktopScanner.scan();
+    const result = await desktopScanner.scan();
+    if (seq !== desktopScanSeq) return;
+    cachedScanResult = result;
     if (desktopWindow && !desktopWindow.isDestroyed()) {
       syncIcons();
       desktopWindow.webContents.send('desktop:updated', cachedScanResult);
@@ -814,9 +885,16 @@ function syncMediaService() {
   if (!mediaService || verifying || isQuitting) return;
   const cfg = configStore.get();
   if (isIntroBlockingServices(cfg)) return;
-  const shouldRun = !desktopOccluded && cfg.lyricsWheel?.enabled !== false && desktopWindow && !desktopWindow.isDestroyed() && desktopWindow.isVisible();
-  if (shouldRun) mediaService.start();
-  else mediaService.stop();
+  const lwEnabled = cfg.lyricsWheel?.enabled !== false;
+  const bridgeEnabled = cfg.lyricsWheel?.neteaseBridge !== false;
+  const visible = Boolean(desktopWindow && !desktopWindow.isDestroyed() && desktopWindow.isVisible());
+  const shouldRunNative = !desktopOccluded && lwEnabled && visible;
+  if (shouldRunNative) {
+    mediaService.start(bridgeEnabled);
+  } else {
+    // Keep loopback NetEase WebSocket alive (0% CPU) during temporary maximized occlusion for 0ms resume
+    mediaService.stop(Boolean(desktopOccluded && lwEnabled && visible && bridgeEnabled));
+  }
 }
 
 function syncTaskbarService() {
@@ -831,6 +909,7 @@ function syncTaskbarService() {
 }
 
 function broadcastConfig(cfg) {
+  extras?.update(cfg);
   if (tray) rebuildTray();
   if (desktopWindow && !desktopWindow.isDestroyed()) {
     desktopWindow.webContents.send('config:updated', cfg);
@@ -862,6 +941,8 @@ function setupTray() {
         label: '显示 / 隐藏分类框 (Ctrl+Shift+Space)',
         click: () => toggleDesktopHub(),
       },
+      ...(cfg.shelfEnabled ? [{ label: '文件中转站', click: () => extras?.show() }] : []),
+      ...displayMenu(),
       {
         label: '桌面整理模式',
         submenu: [
@@ -966,6 +1047,7 @@ function quitCleanly() {
   session('exit');
   isQuitting = true;
   clearTimeout(loweringTimer);
+  clearTimeout(chestBoundsRestoreTimer);
   clearInterval(runningPollTimer);
   try {
     globalShortcut.unregisterAll();
@@ -1056,8 +1138,15 @@ function registerIpcHandlers() {
         const explorerExe = path.join(process.env.WINDIR || 'C:\\Windows', 'explorer.exe');
         spawn(explorerExe, [trimmed], { detached: true, windowsHide: false, stdio: 'ignore' }).unref();
       } else if (/^[a-zA-Z]:[\\/]/.test(trimmed)) {
-        const errMsg = await shell.openPath(trimmed);
-        if (errMsg) return { ok: false, error: errMsg };
+        const cfgNow = configStore.get();
+        const ne = cfgNow.lyricsWheel?.neteaseBridge !== false ? isNetEaseItem(trimmed, shell) : { isNetEase: false };
+        if (ne.isNetEase && ne.exePath) {
+          launchNetEaseWithBridge(ne.exePath, ne.args || '', BRIDGE_PORT);
+          setTimeout(() => mediaService?.bridge?.triggerImmediateProbe(), 2600);
+        } else {
+          const errMsg = await shell.openPath(trimmed);
+          if (errMsg) return { ok: false, error: errMsg };
+        }
       } else {
         return { ok: false, error: '不支持的路径或协议类型' };
       }
@@ -1116,7 +1205,15 @@ function registerIpcHandlers() {
   ipcMain.handle('config:update', async (_, patch) => {
     const previous = configStore.get();
     const prevShowPub = previous.showPublicDesktop;
-    const next = configStore.update(patch);
+    // Keep UI updates immediate while coalescing slider changes into one disk commit.
+    const keys = Object.keys(patch || {});
+    const key = keys[0];
+    const slider = keys.length === 1 && (
+      key === 'glassOpacity' || key === 'glassBlur' ||
+      (key === 'dock' && ['iconSize', 'magnification'].includes(Object.keys(patch.dock || {}).join())) ||
+      (key === 'audioWave' && Object.keys(patch.audioWave || {}).join() === 'sensitivity')
+    );
+    const next = configStore.update(patch, slider);
     broadcastConfig(next);
     if (patch && patch.showPublicDesktop !== undefined && patch.showPublicDesktop !== prevShowPub) {
       desktopScanner.startWatching(() => broadcastDesktopRefresh());
@@ -1186,7 +1283,7 @@ function registerIpcHandlers() {
       return { ok: true };
     }
 
-    const display = screen.getPrimaryDisplay();
+    const display = deskDisplay();
     const primary = display.bounds;
     const dockBounds = dockWindow && !dockWindow.isDestroyed() ? dockWindow.getBounds() : getDockBounds();
     const target = {
@@ -1198,7 +1295,7 @@ function registerIpcHandlers() {
     const toDipRect = (phys) => {
       if (!phys || phys.width <= 0 || phys.height <= 0) return null;
       try {
-        const d = screen.screenToDipRect(fxWindow || dockWindow, phys);
+        const d = screen.screenToDipRect(null, phys);
         return {
           x: Math.round(d.x - primary.x),
           y: Math.round(d.y - primary.y),
@@ -1398,7 +1495,7 @@ function registerIpcHandlers() {
 
   const queryDockItemTarget = (itemId) => {
     return new Promise((resolve) => {
-      const primary = screen.getPrimaryDisplay().bounds;
+      const primary = deskDisplay().bounds;
       const dockBounds = dockWindow && !dockWindow.isDestroyed() ? dockWindow.getBounds() : getDockBounds();
       const fallback = {
         x: Math.round(dockBounds.x - primary.x + dockBounds.width / 2),
@@ -1470,11 +1567,11 @@ function registerIpcHandlers() {
       recentMinimizeFxAt.delete(oldest);
     }
 
-    const display = screen.getPrimaryDisplay();
+    const display = deskDisplay();
     const primary = display.bounds;
     let liveRect = null;
     try {
-      const d = screen.screenToDipRect(fxWindow || dockWindow, {
+      const d = screen.screenToDipRect(null, {
         x: evt.x, y: evt.y, width: evt.width, height: evt.height,
       });
       liveRect = {
@@ -1577,7 +1674,7 @@ function registerIpcHandlers() {
 
   const queryDockTrashTarget = () => {
     return new Promise((resolve) => {
-      const primary = screen.getPrimaryDisplay().bounds;
+      const primary = deskDisplay().bounds;
       const dockBounds = dockWindow && !dockWindow.isDestroyed() ? dockWindow.getBounds() : getDockBounds();
       const fallback = {
         x: Math.round(dockBounds.x - primary.x + dockBounds.width / 2 + 220),
@@ -1624,8 +1721,25 @@ function registerIpcHandlers() {
   });
 
   ipcMain.handle('media:control', async (_, action) => {
-    mediaService?.control(action);
+    await mediaService?.control(action);
     return { ok: true };
+  });
+
+  ipcMain.handle('media:get-bridge-status', () => {
+    return mediaService ? mediaService.getBridgeStatus() : { enabled: false, connected: false, port: null };
+  });
+
+  ipcMain.handle('media:enable-netease-bridge', async (_, opts) => {
+    if (!mediaService) return { ok: false, error: '媒体服务未就绪' };
+    const res = await mediaService.restartNetEaseWithBridge(shell, {
+      patchShortcuts: opts?.patchShortcuts !== false,
+    });
+    return res;
+  });
+
+  ipcMain.handle('media:restore-netease-shortcuts', () => {
+    const res = patchNetEaseShortcuts(shell, false, BRIDGE_PORT);
+    return { ok: true, ...res };
   });
 
   ipcMain.handle('recycle:execute-and-animate', async (_, payload) => {
@@ -1648,8 +1762,8 @@ function registerIpcHandlers() {
     }
     const iconMap = await iconService.ensureIcons(iconEntries);
 
-    const primary = screen.getPrimaryDisplay().bounds;
-    const work = screen.getPrimaryDisplay().workArea;
+    const primary = deskDisplay().bounds;
+    const work = deskDisplay().workArea;
     const desktopOriginX = work.x - primary.x;
     const desktopOriginY = work.y - primary.y;
 
@@ -1772,34 +1886,14 @@ function registerIpcHandlers() {
   });
 
   ipcMain.handle('dock:import-taskbar-pins', async () => {
-    const winPins = readWindowsTaskbarPinnedApps(shell, NATIVE_ROOT);
-    if (!winPins.length) return { ok: true, added: 0 };
+    const winPins = await readWindowsTaskbarPinnedApps(shell, NATIVE_ROOT);
+    if (!winPins.length) return { ok: false, added: 0 };
     const cfg = configStore.get();
     const list = Array.isArray(cfg.dock.pinnedItems) ? [...cfg.dock.pinnedItems] : buildDefaultDockItems();
-    const existingKeys = new Set();
-    for (const item of list) {
-      const meta = resolvePinnedTargetMeta(item);
-      if (item.path) existingKeys.add(item.path.toLowerCase());
-      if (item.aumid) existingKeys.add('aumid:' + String(item.aumid).toLowerCase());
-      if (meta.targetLower && !meta.targetLower.startsWith('shell:')) existingKeys.add(meta.targetLower);
-      if (meta.proc) existingKeys.add('proc:' + meta.proc);
-    }
-    let added = 0;
-    for (const wp of winPins) {
-      const k1 = (wp.path || '').toLowerCase();
-      const kAumid = wp.aumid ? 'aumid:' + String(wp.aumid).toLowerCase() : '';
-      const k2 = wp.targetPath && !String(wp.targetPath).toLowerCase().startsWith('shell:') ? wp.targetPath.toLowerCase() : '';
-      const k3 = wp.processName ? 'proc:' + wp.processName.toLowerCase() : '';
-      if ((k1 && existingKeys.has(k1)) || (kAumid && existingKeys.has(kAumid)) || (k2 && existingKeys.has(k2)) || (k3 && existingKeys.has(k3))) {
-        continue;
-      }
-      list.push(wp);
-      if (k1) existingKeys.add(k1);
-      if (kAumid) existingKeys.add(kAumid);
-      if (k2) existingKeys.add(k2);
-      if (k3) existingKeys.add(k3);
-      added++;
-    }
+    const accept = pinIndex(list, shell);
+    const additions = winPins.filter(accept);
+    const added = additions.length;
+    list.push(...additions);
     if (added > 0) {
       configStore.update({ dock: { pinnedItems: list } });
       await broadcastDockUpdate();
@@ -1826,22 +1920,14 @@ function registerIpcHandlers() {
 
     const cfg = configStore.get();
     const list = Array.isArray(cfg.dock.pinnedItems) ? [...cfg.dock.pinnedItems] : buildDefaultDockItems();
-    const existingKeys = new Set();
-    for (const item of list) {
-      const m = resolvePinnedTargetMeta(item);
-      if (item.path) existingKeys.add(item.path.toLowerCase());
-      if (m.targetLower && !m.targetLower.startsWith('shell:')) existingKeys.add(m.targetLower);
-    }
-
+    const accept = pinIndex(list, shell);
     let added = 0;
     for (const chosenPath of res.filePaths) {
       if (!chosenPath || !fs.existsSync(chosenPath)) continue;
       const ext = path.extname(chosenPath).toLowerCase();
       const displayName = path.basename(chosenPath, ext) || path.basename(chosenPath);
       const meta = resolvePinnedTargetMeta({ path: chosenPath });
-      const k1 = chosenPath.toLowerCase();
-      const k2 = meta.targetLower && !meta.targetLower.startsWith('shell:') ? meta.targetLower : '';
-      if (existingKeys.has(k1) || (k2 && existingKeys.has(k2))) continue;
+      if (!accept({ path: chosenPath })) continue;
 
       let procName = meta.proc || '';
       if (!procName && ext === '.exe') procName = path.basename(chosenPath).toLowerCase();
@@ -1852,12 +1938,10 @@ function registerIpcHandlers() {
         id: `pin-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         name: displayName,
         path: chosenPath,
-        targetPath: k2 ? meta.targetLower : undefined,
+        targetPath: meta.targetLower || undefined,
         processName: procName,
         fallbackIcon: isDir ? 'folder' : 'app',
       });
-      existingKeys.add(k1);
-      if (k2) existingKeys.add(k2);
       added++;
     }
 
@@ -1873,11 +1957,7 @@ function registerIpcHandlers() {
     const cfg = configStore.get();
     const list = Array.isArray(cfg.dock.pinnedItems) ? [...cfg.dock.pinnedItems] : buildDefaultDockItems();
     const incomingMeta = resolvePinnedTargetMeta(item);
-    const exists = list.some((i) => {
-      if (i.path && i.path.toLowerCase() === item.path.toLowerCase()) return true;
-      const m = resolvePinnedTargetMeta(i);
-      return Boolean(incomingMeta.targetLower && m.targetLower && incomingMeta.targetLower === m.targetLower);
-    });
+    const exists = !pinIndex(list, shell)(item);
     if (!exists) {
       let procName = (item.processName || incomingMeta.proc || '').toLowerCase();
       if (!procName && path.extname(item.path).toLowerCase() === '.exe') {
@@ -1930,6 +2010,15 @@ function registerIpcHandlers() {
     return { ok: true };
   });
 
+  ipcMain.handle('boxes:move-item', async (event, payload) => {
+    if (event.sender !== desktopWindow?.webContents || !payload) return { ok: false };
+    const patch = categoryMovePatch(configStore.get(), cachedScanResult, payload);
+    if (!patch) return { ok: false };
+    configStore.update(patch);
+    await broadcastDesktopRefresh();
+    return { ok: true };
+  });
+
   ipcMain.handle('boxes:create-custom', async (_, payload) => {
     const { name, icon, accent, itemPaths, matchKeywords, matchExts, exclusive } = payload || {};
     const trimmed = String(name || '').trim();
@@ -1972,7 +2061,9 @@ function registerIpcHandlers() {
         exclusive: exclusive !== undefined ? Boolean(exclusive) : b.exclusive !== false,
       };
     });
-    configStore.update({ customBoxes });
+    const kept = new Set((customBoxes.find(b => b.id === id)?.itemPaths || []).map(p => p.toLowerCase()));
+    configStore.update({ customBoxes,
+      categoryMoves: cfg.categoryMoves.filter(m => m.boxId !== id || kept.has(m.path.toLowerCase())) });
     await broadcastDesktopRefresh();
     return { ok: true };
   });
@@ -1982,7 +2073,8 @@ function registerIpcHandlers() {
     const customBoxes = (cfg.customBoxes || []).filter((b) => b.id !== boxId);
     const boxPositions = { ...(cfg.boxPositions || {}) };
     delete boxPositions[boxId];
-    configStore.update({ customBoxes, boxPositions });
+    configStore.update({ customBoxes, boxPositions,
+      categoryMoves: cfg.categoryMoves.filter(m => m.boxId !== boxId) });
     await broadcastDesktopRefresh();
     return { ok: true };
   });
@@ -2000,7 +2092,11 @@ function registerIpcHandlers() {
       }
       return { ...b, excludedPaths: excluded };
     });
-    configStore.update({ customBoxes });
+    const destination = customBoxes.find(b => b.id === boxId);
+    if (!destination) return { ok: false };
+    const categoryMoves = destination.exclusive === false ? cfg.categoryMoves :
+      cfg.categoryMoves.filter(m => m.path.toLowerCase() !== lower);
+    configStore.update({ customBoxes, categoryMoves });
     await broadcastDesktopRefresh();
     return { ok: true };
   });
@@ -2025,7 +2121,12 @@ function registerIpcHandlers() {
       const excluded = (b.excludedPaths || []).filter((p) => !addedLowers.has(p.toLowerCase()));
       return { ...b, itemPaths: next, excludedPaths: excluded };
     });
-    configStore.update({ customBoxes });
+    const destination = customBoxes.find(b => b.id === boxId);
+    if (!destination) return { ok: false };
+    const keys = new Set(itemPaths.map(p => String(p).toLowerCase()));
+    const categoryMoves = destination.exclusive === false ? cfg.categoryMoves :
+      cfg.categoryMoves.filter(m => !keys.has(m.path.toLowerCase()));
+    configStore.update({ customBoxes, categoryMoves });
     await broadcastDesktopRefresh();
     return { ok: true };
   });
@@ -2045,7 +2146,8 @@ function registerIpcHandlers() {
         excludedPaths: nextExcluded,
       };
     });
-    configStore.update({ customBoxes });
+    configStore.update({ customBoxes,
+      categoryMoves: cfg.categoryMoves.filter(m => m.boxId !== boxId || m.path.toLowerCase() !== lower) });
     await broadcastDesktopRefresh();
     return { ok: true };
   });
@@ -2103,7 +2205,19 @@ function registerIpcHandlers() {
     // so clicking a box never pulls other boxes over foreground app windows.
     const isElevated = next === 'dialog' || next === 'chest';
     const wasElevated = mode === 'dialog' || mode === 'chest';
+    const isChest = next === 'chest';
+    const wasChest = mode === 'chest';
     if (isElevated) {
+      clearTimeout(chestBoundsRestoreTimer);
+      if (isChest) {
+        // Apply non-fullscreen bounds BEFORE elevating so Wallpaper Engine never pauses for even 1 frame
+        if (!verifying) {
+          try { desktopWindow.setBounds(getChestDesktopBounds(), false); } catch {}
+        }
+      } else if (wasChest) {
+        // Restore full workArea for modal backdrop (e.g. expanding a box or opening settings from chest)
+        try { desktopWindow.setBounds(getDesktopBounds(), false); } catch {}
+      }
       if (!verifying) {
         try { desktopWindow.setShape([]); } catch (err) { console.warn(err.message); }
       }
@@ -2129,6 +2243,14 @@ function registerIpcHandlers() {
         // so clicking anywhere on the empty desktop immediately dismisses the context menu!
         const shapes = next === 'rest' && Array.isArray(rects) ? rects : [];
         try { desktopWindow.setShape(shapes); } catch (err) { console.warn(err.message); }
+      }
+      if (wasChest && !verifying) {
+        // Restore full workArea bounds AFTER DesktopSession has lowered the window to HWND_BOTTOM
+        clearTimeout(chestBoundsRestoreTimer);
+        chestBoundsRestoreTimer = setTimeout(() => {
+          if (mode === 'chest' || isQuitting || !desktopWindow || desktopWindow.isDestroyed()) return;
+          try { desktopWindow.setBounds(getDesktopBounds(), false); } catch {}
+        }, 90);
       }
     }
     mode = next;
@@ -2300,7 +2422,7 @@ async function runVerificationCaptureIfRequested() {
 
   if (fxWindow && !fxWindow.isDestroyed()) {
     // Capture mid-flight Orb-Minimize swoop with comet trail!
-    const primary = screen.getPrimaryDisplay().bounds;
+    const primary = deskDisplay().bounds;
     fxWindow.showInactive();
     fxWindow.webContents.send('fx:play', {
       runId: 999,
@@ -2333,8 +2455,8 @@ async function runVerificationCaptureIfRequested() {
     await sleep(420);
 
     if (fxWindow && !fxWindow.isDestroyed()) {
-      const primary = screen.getPrimaryDisplay().bounds;
-      const work = screen.getPrimaryDisplay().workArea;
+      const primary = deskDisplay().bounds;
+      const work = deskDisplay().workArea;
       const boxRects = await desktopWindow.webContents.executeJavaScript(`
         (() => Array.from(document.querySelectorAll('.glass-box')).map(el => ({
           x: el.offsetLeft, y: el.offsetTop, width: el.offsetWidth, height: el.offsetHeight
@@ -2401,6 +2523,7 @@ async function runVerificationCaptureIfRequested() {
 
 app.whenReady().then(async () => {
   configStore = new ConfigStore(app.getPath('userData'));
+  selectDisplay(configStore.get().preferredDisplayId ?? null, true);
   iconService = new IconService(app, NATIVE_ROOT);
   desktopScanner = new DesktopScanner(app, iconService, configStore);
   trashCleanerService = new TrashCleanerService(app, iconService, INSTALL_ROOT);
@@ -2474,7 +2597,7 @@ app.whenReady().then(async () => {
         // Pre-attach transparent empty fxWindow in DWM BEFORE WM_LBUTTONUP minimizes the window,
         // eliminating the 40-60ms hidden->showInactive() swapchain flash on custom-chrome apps!
         if (pendingFxRuns.size === 0 && !verifying) {
-          const primary = screen.getPrimaryDisplay().bounds;
+          const primary = deskDisplay().bounds;
           showFxOverlay(primary);
           clearTimeout(preShowHideTimer);
           preShowHideTimer = setTimeout(() => {
@@ -2506,20 +2629,34 @@ app.whenReady().then(async () => {
   createDesktopWindow();
   createDockWindow();
   createFxWindow();
+  if (!verifying) extras = require('./extras').setupExtras({
+    root: PROJECT_ROOT, nativeRoot: NATIVE_ROOT, desktop: desktopWindow, dock: dockWindow,
+    display: deskDisplay, config: configStore.get(), scan: () => cachedScanResult,
+    groups: () => taskbarService?.getLatestGroups() || [], harden: hardenWindowNavigation,
+    refresh: broadcastDesktopRefresh,
+  });
   setupTray();
   if (!verifying) setupGlobalShortcuts();
   startRunningProcessPolling();
 
   desktopScanner.startWatching(() => broadcastDesktopRefresh());
 
-  screen.on('display-metrics-changed', () => syncWindowGeometries());
-  screen.on('display-added', () => syncWindowGeometries());
-  screen.on('display-removed', () => syncWindowGeometries());
+  let displayTimer;
+  const refreshDisplays = () => {
+    clearTimeout(displayTimer);
+    displayTimer = setTimeout(() => {
+      if (!isQuitting) selectDisplay(preferredDisplayId);
+    }, 120);
+  };
+  screen.on('display-metrics-changed', refreshDisplays);
+  screen.on('display-added', refreshDisplays);
+  screen.on('display-removed', refreshDisplays);
 
   runVerificationCaptureIfRequested().catch(err => { console.error(err); quitCleanly(); });
 });
 
 app.on('before-quit', () => {
+  configStore?.flush();
   isQuitting = true;
   try { audioService?.stop(); } catch {}
   try { mediaService?.stop(); } catch {}
@@ -2530,6 +2667,7 @@ app.on('before-quit', () => {
 
 app.on('will-quit', () => {
   clearTimeout(loweringTimer);
+  clearTimeout(chestBoundsRestoreTimer);
   clearInterval(runningPollTimer);
   try {
     globalShortcut.unregisterAll();
